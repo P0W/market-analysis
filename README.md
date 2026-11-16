@@ -9,18 +9,23 @@ Deterministic Python quantitative engines, NIFTY index options risk and executio
 ```text
 market-analysis/
 ├── skills/
-│   └── nifty-spread-pilot/
-│       ├── SKILL.md                # NIFTY 50 Options Spread Pilot MCP workflow specification
-│       ├── spread_engine.py        # Pure-Python Discounted Black-76 Greeks, Statutory Charges & Non-Linear F* OCO Engine
-│       └── test_spread_engine.py   # Analytical & finite-difference verification test suite
+│   ├── nifty-spread-pilot/
+│   │   ├── SKILL.md                    # NIFTY 50 Options Spread Pilot MCP workflow specification
+│   │   ├── spread_engine.py            # Pure-Python Discounted Black-76 Greeks, Statutory Charges & Non-Linear F* OCO Engine
+│   │   └── test_spread_engine.py       # Analytical & finite-difference verification test suite
+│   └── nse-microstructure-pilot/
+│       ├── SKILL.md                    # NSE Clearing Microstructure, Two-Tranche CNC & Kite MCP Execution workflow
+│       ├── nse_archive_scanner.py      # Untapped NSE clearing ingestion (Bhavcopy, MTF, C_VAR1, combineoi, REG1_IND)
+│       ├── cnc_trade_planner.py        # 4-segment Indian statutory charges, Option Net-Target Solver & CNC OCO Planner
+│       └── test_microstructure_pilot.py# Unit & mathematical verification test suite
 └── market-quant-plugin/
-    ├── .github/plugin/             # Copilot CLI Plugin Marketplace manifest
+    ├── .github/plugin/                 # Copilot CLI Plugin Marketplace manifest
     ├── plugin/
-    │   ├── plugin.json             # Plugin manifest (extension + skill)
-    │   ├── com.github.copilot/     # Live ANSI Terminal HUD & Multi-Agent Telemetry Extension
-    │   └── skills/market-quant/    # Cross-Sectional Market Diagnostics Engine & Skill
-    ├── extension.test.mjs          # Node.js unit test suite for ANSI HUD & extension
-    └── README.md                   # Plugin documentation
+    │   ├── plugin.json                 # Plugin manifest (extension + skill)
+    │   ├── com.github.copilot/         # Live ANSI Terminal HUD & Multi-Agent Telemetry Extension
+    │   └── skills/market-quant/        # Cross-Sectional Market Diagnostics Engine & Skill
+    ├── extension.test.mjs              # Node.js unit test suite for ANSI HUD & extension
+    └── README.md                       # Plugin documentation
 ```
 
 ---
@@ -47,7 +52,25 @@ python skills\nifty-spread-pilot\test_spread_engine.py -v
 
 ---
 
-## 📊 2. Market-Quant Plugin (`market-quant-plugin`)
+## 🏛️ 2. NSE Microstructure & CNC Execution Pilot (`skills/nse-microstructure-pilot`)
+
+Zero-dependency NSE clearing-archive alpha engine (`nse_archive_scanner.py`), Post-Budget-2026 four-segment statutory charges & execution planner (`cnc_trade_planner.py`), and Zerodha Kite MCP workflow skill for deterministic **"Single Cleanest Stock to Bet On" (`best_bet`)** selection, Two-Tranche CNC execution, and portfolio hygiene:
+
+- **9-Feed Parallel NSE Clearing, Derivatives & Corporate Ingestion (`nse_archive_scanner.py`)**:
+  - Cross-joins `sec_bhavdata_full` (`DATE1` stale-holiday defense, `DELIV_QTY="-"` handling, consecutive-session split/bonus back-adjustment incl. 1:10 bonuses, unverified-gap quarantine), `mrg_trading` (`Reporting date` preamble + 5-day MTF share delta & `mtf_exit_days`), `C_VAR1` (intraday slots `6..1` across `EQ`/`BE`/`BZ`), `combineoi` + `fo_secban` (`"No Fresh Positions"` ban detection + `FutEq OI`), `REG1_IND` (hard ASM/GSM/IRP/Pledge/Default/SMS/`<100 PANs` blocks vs soft flags), `CM_52_wk_High_low` (adjusted 52W highs), `BhavCopy_NSE_FO` UDiFF (`STF` futures OI buildup + nearest `CE`/`PE` OI walls), `bulk`/`block` deals, `ind_close_all`, and `/api/corporate-announcements` (`voiceSummary`) + `/api/event-calendar` (5-day binary event blocker).
+  - Provides **`best_bet`** (end-to-end deterministic #1 cleanest setup selector with `NO_CLEAN_BET` breadth/completeness gates and `rejection_ledger`), **`scan`** (`CLEAN_CASH_LONG`, `MTF_BAN_TRAP_SHORT`, `MARGIN_SHOCK_SHORT`), **`stock`**, and **`audit_holdings`**.
+- **Post-Budget-2026 Charges, 6-Slab NSE Ticks, Binary-Search Option Solver & CAS-Aware CNC Planner (`cnc_trade_planner.py`)**:
+  - Computes itemized Zerodha + NSE round-trip charges across `CNC_DELIVERY` (incl. `₹15.34` CDSL DP sell fee), `MIS_INTRADAY`, `NFO_FUTURES` (`0.05%` sell STT), and `NFO_OPTIONS` (`0.15%` sell STT), plus an integer-tick binary-search **Option Net-Profit Exit Solver** (`solve_option_exit_for_net_profit`) with Zerodha `3%` NFO GTT spacing verification.
+  - Enforces fail-closed **Call-Wall Breakeven & 52W-High Pinning Gates**, 6 NSE equity price-band tick slabs (`₹0.01` to `₹5.00`), conservative limit-to-limit `net_rr` across both tranches, T+0 `DAY CNC SL` + settled Two-Leg `SELL` OCO GTT templates, and **NSE 3-Aug-2026 `15:15 IST` Closing Auction Session (CAS)** aware monitoring (`evaluate_intraday_pulse`).
+
+### Run Unit Tests
+```powershell
+python skills\nse-microstructure-pilot\test_microstructure_pilot.py -v
+```
+
+---
+
+## 📊 3. Market-Quant Plugin (`market-quant-plugin`)
 
 Copilot CLI Extension and Skill combining a deterministic Python market diagnostics engine (`market_quant_engine.py`) with a live ANSI terminal HUD (`ansi-hud.mjs`) and SHA-256 data-grounding verification (`market_quant_verify_report`):
 
