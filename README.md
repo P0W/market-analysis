@@ -12,7 +12,12 @@ market-analysis/
 │   ├── nifty-spread-pilot/
 │   │   ├── SKILL.md                    # NIFTY 50 Options Spread Pilot MCP workflow specification
 │   │   ├── spread_engine.py            # Pure-Python Discounted Black-76 Greeks, Statutory Charges & Non-Linear F* OCO Engine
-│   │   └── test_spread_engine.py       # Analytical & finite-difference verification test suite
+│   │   ├── spread_ledger.py            # Multi-leg & GTT grouping ledger (<=20-char Kite tags + overnight/GTT reconciliation)
+│   │   ├── sketch_pilot.py             # Zero-infra Rough.js Sketch UI + SSE server (--demo stdlib & --live Copilot-SDK)
+│   │   ├── ui/index.html               # Minimalist Rough.js live payoff, Greeks & OCO GTT dashboard
+│   │   ├── test_spread_engine.py       # Analytical & finite-difference verification test suite
+│   │   ├── test_spread_ledger.py       # Tag limits, async leg/GTT binding, ratchet history & reconciliation tests
+│   │   └── test_sketch_pilot.py        # HTTP, SSE, curve math & broker-ID redaction unit tests
 │   └── nse-microstructure-pilot/
 │       ├── SKILL.md                    # NSE Clearing Microstructure, Two-Tranche CNC & Kite MCP Execution workflow
 │       ├── nse_archive_scanner.py      # Untapped NSE clearing ingestion (Bhavcopy, MTF, C_VAR1, combineoi, REG1_IND)
@@ -36,6 +41,9 @@ Zero-dependency Python options risk engine (`spread_engine.py`) and Kite MCP wor
 
 - **Discounted Black-76 & Put-Call Parity**:
   - Recovers implied forward $F = K + e^{rT}(C - P)$ from ATM Call/Put pairs and computes analytical 1st-order (`Delta`, `Gamma`, `Theta/day`, `Vega/1%`) and 2nd-order (`Vanna`, `Charm`, `Vomma`) Greeks using a safeguarded Newton-Raphson + bisection IV solver (`< 0.15 ms` per evaluation), verified against central finite differences.
+- **Open Interest (OI) Wall / Shield Detection, Volatility Skew & Two-Tier Edge Gate**:
+  - Computes chain-wide Call/Put OI walls (`max_call_oi_strike`, `secondary_call_oi_strike`, `max_put_oi_strike`, `secondary_put_oi_strike`, `chain_pcr_oi`), linearly interpolated 25-Delta Risk-Reversal Skew (`put_call_skew_25d_pct`), ATM $1\sigma$ horizon boundaries (`horizon_1sigma_pts`), and vertical IV skew edge in points (`skew_credit_edge_pts`).
+  - Evaluates `150/200/250/300-pt` candidates across two explicit regimes: **`CORE_INCOME`** (`credit/width >= 18%`, `net_theta >= +1.5/day`, `0.16 <= |Delta| <= 0.42`) and **`HIGH_POP_1SD`** (`PoP >= 80%`, `effective_sigma_multiple >= 0.85x` across both short-leg IV and ATM IV, `credit/width >= 9%`, `net_roi_pct >= 9%`, backed by a verified primary/secondary OI wall or `>= 50%` wing OI concentration).
 - **Itemized Zerodha + NSE Statutory Charges**:
   - Deducts exact round-trip brokerage, STT on sell turnover, NSE exchange turnover charges, SEBI/IPFT fees, stamp duty on buy turnover, and 18% GST from every target, breakeven, and scenario payoff calculation.
 - **Non-Linear $F^*$ Root-Finder & Margin-Aware Two-Leg OCO GTT Exit Sequencing**:
@@ -44,10 +52,27 @@ Zero-dependency Python options risk engine (`spread_engine.py`) and Kite MCP wor
   - `PROFIT_LOCK_INFEASIBLE`: Flags thin profit cushions that cannot absorb GTT limit-order slippage buffers without risking a net loss.
   - `LOSS_MINIMIZATION_OCO`: When a spread is underwater inside its risk cap, sets the Lower GTT trigger to cost-breakeven scratch ($E_{\text{zero}}$) and the Upper GTT trigger to cap loss ahead of the short-strike Gamma wall ($|\Delta_s| < 0.48$).
   - `CLOSE_ALL_IMMEDIATELY`: Priority exit gate on executable touch target hit, loss-cap breach, short-strike Gamma wall ($|\Delta_s| \ge 0.48$), structural spot invalidation, or $\ge 15:15\text{ IST}$ intraday cutoff.
+- **Deterministic Multi-Leg Order & GTT Grouping Ledger (`spread_ledger.py`)**:
+  - Generates unique 16-character alphanumeric `group_tag`s and validated `<=20`-character Zerodha `kite-orders` tags (`<group_tag><E|X|R><slot>`, e.g., `NSP26D08C26200A1EL` / `ES` / `XS` / `XL` for 2-leg spreads, or `ES1`..`EL2` for 4-leg Iron Condors).
+  - Explicitly binds every asynchronous leg order and every resting Zerodha GTT (`trigger_id`) to its exact `(spread_id, leg_id)` in a privacy-redacted local ledger (`~/.copilot/nifty-spread-pilot-state/spread_ledger.json`), bridging Zerodha's overnight position netting and untagged GTT triggers while detecting `SHORT_FLAT_CONFIRMED` and orphan active GTTs.
 
 ### Run Unit Tests
 ```powershell
 python skills\nifty-spread-pilot\test_spread_engine.py -v
+python skills\nifty-spread-pilot\test_spread_ledger.py -v
+python skills\nifty-spread-pilot\test_sketch_pilot.py -v
+```
+
+### Launch Live Hand-Drawn Sketch UI (`sketch_pilot.py`)
+Zero-build web UI (`Rough.js` + Server-Sent Events) rendering live Expiry vs Today Discounted Black-76 Net Payoff curves, hatched `F*` OCO GTT zones, itemized statutory charges, 1st/2nd-order Greeks, and 4-row scenario payoffs:
+
+```powershell
+# 1. Public Demo Mode (100% Python stdlib, zero credentials — simulates live Black-76 ticks across 4 presets)
+python skills\nifty-spread-pilot\sketch_pilot.py --demo --port 8765 --open-browser
+
+# 2. Live Copilot-SDK Mode (periodically runs /nifty-spread-pilot over Kite MCP with a read-only guard)
+pip install github-copilot-sdk
+python skills\nifty-spread-pilot\sketch_pilot.py --live --interval 300 --port 8765 --open-browser
 ```
 
 ---

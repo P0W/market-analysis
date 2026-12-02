@@ -5,7 +5,10 @@ description: 'Automated NIFTY 50 Options Spread Pilot (Bear Call, Bull Put, Bull
 
 # NIFTY Spread Pilot Skill (`nifty-spread-pilot`)
 
-End-to-end tactical options spread analyzer and position guardian for NIFTY 50 on Zerodha Kite MCP, backed by the zero-dependency Discounted Black-76 Greeks, Dynamic Charges & Non-Linear OCO Root-Finder in `spread_engine.py`.
+End-to-end tactical options spread analyzer and position guardian for NIFTY 50 on Zerodha Kite MCP, backed by:
+- **`spread_engine.py`**: Zero-dependency Discounted Black-76 Greeks, Dynamic Zerodha+NSE Charges & Non-Linear OCO Root-Finder.
+- **`spread_ledger.py`**: Deterministic Multi-Leg Order & GTT Grouping Ledger (`<=20`-char alphanumeric Kite order tags + local privacy-redacted state for multi-day & GTT leg mapping).
+- **`sketch_pilot.py`**: Zero-infra `Rough.js` + SSE live dashboard (`--demo` stdlib simulator & `--live` `github-copilot-sdk` read-only runner).
 
 ---
 
@@ -30,7 +33,10 @@ End-to-end tactical options spread analyzer and position guardian for NIFTY 50 o
    - Never quote gross profit alone when the user asks for a rupee target or a no-loss floor.
 
 4. **Immediate `NO POSITION` / `🚨 CLOSE ALL` Priority Gate**:
-   - **Pre-Trade (`NO_POSITION_RECOMMENDED`)**: If no candidate spread satisfies all edge gates (`credit_to_width_pct >= 18%`, `net_theta_pts_day >= +1.5`, `otm_cushion_pts >= 40`, and `0.16 <= |short_delta| <= 0.42`), immediately declare **`🚫 DO NOT ENTER A SPREAD NOW`** and explain why.
+   - **Pre-Trade (`NO_POSITION_RECOMMENDED`)**: Candidate spreads are evaluated across two quantitative edge tiers (plus Open Interest liquidity when OI is supplied):
+     - **`CORE_INCOME` Tier**: `150/200/250-pt` width, `credit_to_width_pct >= 18%`, `net_theta_pts_day >= +1.5`, `otm_cushion_pts >= 40`, and `0.16 <= |short_delta| <= 0.42`.
+     - **`HIGH_POP_1SD` Tier**: `150/200/250/300-pt` width, `pop_terminal_pct >= 80%`, `otm_sigma_multiple >= 0.85` (near/beyond $1\sigma$ horizon move), `credit_to_width_pct >= 10%`, `net_theta_pts_day >= +1.5`, and `0.12 <= |short_delta| <= 0.22` (designed for high-probability institutional OI-wall spreads).
+     - If no candidate spread satisfies either tier, immediately declare **`🚫 DO NOT ENTER A SPREAD NOW`** and explain why.
    - **In-Trade (`🚨 CLOSE_ALL_IMMEDIATELY`)**: Immediately recommend closing both legs (`BUY Short Leg FIRST` → `SELL Long Leg SECOND`) if any Priority-1 kill-switch fires:
      - Executable Net P&L (at bid/ask touch) already meets or exceeds the user's Net-After-Charges profit target,
      - Executable Net Loss breaches the maximum loss cap (`max_loss_net_rupees`),
@@ -59,8 +65,15 @@ End-to-end tactical options spread analyzer and position guardian for NIFTY 50 o
      - Offset the **Long hedge leg GTT triggers by `2.0 pts` wider** than the Short leg's model price at $F^*$ so the Short leg triggers **first** and never leaves an unhedged short option if price reverses.
      - Always display `h_min_after_short_stop_fill` ($H_{\min} = \max(0, L_{\text{short,stop}} - \text{entry\_credit} + (\text{charges} + P_{\text{floor}})/Q)$)—the exact minimum price the Long hedge must be sold at once `SHORT_FLAT_CONFIRMED` (`short qty == 0`) to preserve the protected floor.
 
-7. **Order Confirmation Policy**:
-   - Always present the exact strike, quantity, trigger/limit prices, OCO regime (`NO_LOSS_PROFIT_LOCK_OCO`, `PROFIT_LOCK_INFEASIBLE`, or `LOSS_MINIMIZATION_OCO`), and the 4-row Scenario Payoff Table (Normal Trigger Fill & Worst-Case Limit Fill for both Lower and Upper legs, in Gross and Net-After-Charges rupees), and obtain user approval before calling `kite-place_order`, `kite-place_gtt_order`, or `kite-modify_gtt_order`.
+7. **Mandatory Multi-Leg & GTT Grouping (`spread_ledger.py` + `<=20`-Char Kite Order Tags)**:
+   - Every spread or multi-leg structure (2-leg vertical, 3-leg butterfly, 4-leg iron condor) **must** be grouped into a single logical set so all entry orders, exit/roll orders, and resting GTT triggers map back to their exact leg — even when legs or GTTs are placed minutes, hours, or days apart:
+     1. **Before placing any leg**, create (or load) the spread group via `spread_ledger.py` (`mode="create"`). It allocates a unique 16-char alphanumeric `group_tag` (e.g., `NSP26D08C26200A1`) and per-leg `<=20`-char Zerodha tags (`<group_tag><E|X|R><slot>`, e.g., `NSP26D08C26200A1EL`, `NSP26D08C26200A1ES`, `NSP26D08C26200A1XS`, `NSP26D08C26200A1XL`).
+     2. **On every `kite-orders(mode="place")` call**, always pass `tag=leg["order_tags"]["entry"]` (or `"exit"` / `"roll"`).
+     3. **After each order or GTT placement** (whether placed together or separately, and whenever a GTT is ratcheted/replaced), call `spread_ledger.py` with `mode="bind_order"` or `mode="bind_gtt"`. `bind_gtt` enforces fail-closed validation on `tradingsymbol`, `product`, opposing closing side (`BUY` to close a `SHORT` leg, `SELL` to close a `LONG` leg), `quantity`, and duplicate `trigger_id` prevention while archiving superseded GTTs in `gtt_history`.
+     4. **During every live audit or scheduled check**, run `spread_ledger.py` with `mode="reconcile"` against `{positions, orders, gtts}` to auto-ingest tagged orders, verify net `NRML` leg quantities across overnight holds, and flag `SHORT_FLAT_CONFIRMED` or `ORPHAN_ACTIVE_GTT_ON_FLAT_LEG`.
+
+8. **Order Confirmation Policy**:
+   - Always present the exact `spread_id` / `group_tag`, per-leg Kite `tag`, strike, quantity, trigger/limit prices, OCO regime (`NO_LOSS_PROFIT_LOCK_OCO`, `PROFIT_LOCK_INFEASIBLE`, or `LOSS_MINIMIZATION_OCO`), and the 4-row Scenario Payoff Table (Normal Trigger Fill & Worst-Case Limit Fill for both Lower and Upper legs, in Gross and Net-After-Charges rupees), and obtain user approval before calling `kite-orders` (`place`/`modify`/`cancel`) or `kite-gtt` (`place`/`modify`/`delete`).
 
 ---
 
@@ -87,13 +100,31 @@ When the user asks *"check my NIFTY option position / what to do now / place no-
 
 When the user asks *"what is the best Bear/Bull spread right now?"*:
 
-1. Verify Kite session (Rule 1), then fetch `NSE:NIFTY 50`, `NSE:INDIA VIX`, and 6–8 strikes around spot (`CE` for Bear Call, `PE` for Bull Put) via `kite-get_quotes`.
-2. Run `spread_engine.py` with `"mode": "rank"` to pre-filter and score candidate `150/200/250-pt` spreads by Credit-to-Width %, Net Theta/day, OTM cushion, and Terminal PoP %.
-3. If `verdict == "NO_POSITION_RECOMMENDED"`, tell the user immediately **not to take a trade** and why. Otherwise, present the #1 ranked spread vs. top alternatives with exact breakevens and max profit/loss after statutory charges.
+1. Verify Kite session (Rule 1), then fetch `NSE:NIFTY 50`, `NSE:INDIA VIX`, and a symmetric window of 8–12 strikes around spot (`±1,200 pts`) across **both `CE` and `PE`** via `kite-get_quotes`, mapping `last_price -> ltp`, `oi -> oi`, `depth.buy[0].price -> bid`, and `depth.sell[0].price -> ask`.
+2. Run `spread_engine.py` with `"mode": "rank"` to compute chain-level OI walls (`max_call_oi_strike`, `max_put_oi_strike`, `chain_pcr_oi`), interpolated 25-Delta Put-Call Risk-Reversal Skew (`put_call_skew_25d_pct`), Horizon $1\sigma$ boundaries (`horizon_1sigma_pts`), Vertical Volatility Skew (`iv_skew_pct`, `skew_credit_edge_pts`), and score candidate `150/200/250/300-pt` spreads across both `CORE_INCOME` and `HIGH_POP_1SD` tiers.
+3. If `verdict == "NO_POSITION_RECOMMENDED"`, tell the user immediately **not to take a trade** and why. Otherwise, present both `best_core_income_spread` (Core Income) and `best_high_pop_1sd_spread` (1-SD Institutional OI-Wall High-PoP pick, when available) vs. top alternatives with exact breakevens, OI wall backing, skew edge, and max profit/loss after statutory charges.
 
 ---
 
-## Workflow 3: Proactive Scheduled Monitoring & Fill-Confirmed State Machine (`manage_schedule`)
+## Workflow 3: Multi-Leg Order & GTT Grouping CLI (`spread_ledger.py`)
+
+Use stdin JSON pipes in PowerShell so inner quotes are preserved cleanly (state is stored outside git at `~/.copilot/nifty-spread-pilot-state/spread_ledger.json` with automatic broker-ID redaction):
+
+```powershell
+# 1. Create spread set & pre-allocate <=20-char Zerodha tags before placing legs
+'{"mode":"create","params":{"strategy":"BEAR_CALL","expiry":"2026-12-08","legs":[{"tradingsymbol":"NIFTY26D0826500CE","opt_type":"CE","strike":26500,"signed_qty":130},{"tradingsymbol":"NIFTY26D0826200CE","opt_type":"CE","strike":26200,"signed_qty":-130}]}}' | python "$HOME/.copilot/skills/nifty-spread-pilot/spread_ledger.py"
+
+# 2. Bind each leg order & each GTT trigger (works immediately or hours/days apart)
+'{"mode":"bind_order","params":{"order_id":"<ORDER_ID>","tag":"NSP26D08C26200A1EL","tradingsymbol":"NIFTY26D0826500CE","transaction_type":"BUY","product":"NRML","quantity":130,"filled_quantity":130,"average_price":17.40}}' | python "$HOME/.copilot/skills/nifty-spread-pilot/spread_ledger.py"
+'{"mode":"bind_gtt","params":{"group_tag":"NSP26D08C26200A1","leg_id":"S","trigger_id":100000001,"tradingsymbol":"NIFTY26D0826200CE","transaction_type":"BUY","product":"NRML","quantity":130,"trigger_values":[8.25,102.25],"limit_prices":[9.75,106.25],"oco_regime":"LOSS_MINIMIZATION_OCO"}}' | python "$HOME/.copilot/skills/nifty-spread-pilot/spread_ledger.py"
+
+# 3. Reconcile live Kite positions, orders & GTTs against tracked spread sets
+'{"mode":"reconcile","params":{"positions":[...],"orders":[...],"gtts":[...]}}' | python "$HOME/.copilot/skills/nifty-spread-pilot/spread_ledger.py"
+```
+
+---
+
+## Workflow 4: Proactive Scheduled Monitoring & Fill-Confirmed State Machine (`manage_schedule`)
 
 When the user wants proactive continuous monitoring while a spread or OCO GTT is active:
 - Use `manage_schedule` (`action: "create"`, `interval: "5m"`) with prompt:

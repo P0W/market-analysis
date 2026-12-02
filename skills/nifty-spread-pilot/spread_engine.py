@@ -574,15 +574,50 @@ def evaluate_live_credit_spread(
     long_theta_abs = abs(g_long["theta_pts_day"])
     hedge_theta_burn_ratio = round((long_theta_abs / short_theta_abs) * 100.0, 1) if short_theta_abs > 0 else 0.0
 
-    # Daily Gamma-Theta breakeven move vs 1-sigma daily move
+    # Daily Gamma-Theta breakeven move vs 1-sigma daily & horizon move
+    iv_short_reliable = bool(g_short.get("iv_reliable", False))
+    iv_long_reliable = bool(g_long.get("iv_reliable", False))
+    iv_both_reliable = iv_short_reliable and iv_long_reliable
     iv_short_dec = max(0.01, g_short["iv_pct"] / 100.0)
     iv_long_dec = max(0.01, g_long["iv_pct"] / 100.0)
-    daily_1sigma_pts = round(forward * iv_short_dec / math.sqrt(365.0), 1)
+    signed_otm_distance_pts = round(
+        (short_strike - forward) if kind == "CE" else (forward - short_strike), 1
+    )
+    if iv_short_reliable and T_years > 0:
+        daily_1sigma_pts: Optional[float] = round(forward * iv_short_dec / math.sqrt(365.0), 1)
+        horizon_1sigma_pts: Optional[float] = round(forward * iv_short_dec * math.sqrt(T_years), 1)
+        otm_sigma_multiple: Optional[float] = (
+            round(signed_otm_distance_pts / horizon_1sigma_pts, 2)
+            if (horizon_1sigma_pts and horizon_1sigma_pts > 0)
+            else 0.0
+        )
+    else:
+        daily_1sigma_pts = None
+        horizon_1sigma_pts = None
+        otm_sigma_multiple = None
     theta_gamma_be_pts = (
         round(math.sqrt(2.0 * abs(net_theta_pts) / max(abs(net_gamma), 1e-8)), 1)
         if net_theta_pts > 0 and abs(net_gamma) > 1e-8
         else 0.0
     )
+
+    # Volatility Skew diagnostics between Short and Long legs
+    # In both credit and debit spreads, the long_strike leg is bought: a lower long price
+    # than flat short-leg IV is a positive skew edge (> 0); higher is a wing-skew cost (< 0).
+    if iv_both_reliable and T_years > 0:
+        iv_skew_pct: Optional[float] = round(g_short["iv_pct"] - g_long["iv_pct"], 2)
+        iv_skew_per_100pts: Optional[float] = round(iv_skew_pct / (width / 100.0), 2) if width > 0 else 0.0
+        long_flat_iv_price = bs76_price(forward, long_strike, T_years, iv_short_dec, kind, r)
+        long_exec_ref = (
+            float(long_ask)
+            if (is_credit and long_ask is not None and long_ask > 0)
+            else float(long_ltp)
+        )
+        skew_credit_edge_pts: Optional[float] = round(long_flat_iv_price - long_exec_ref, 2)
+    else:
+        iv_skew_pct = None
+        iv_skew_per_100pts = None
+        skew_credit_edge_pts = None
 
     # Risk-neutral terminal PoP at net-after-charges breakeven
     if T_years > 0 and breakeven_expiry > 0:
@@ -1014,9 +1049,197 @@ def evaluate_live_credit_spread(
             "net_charm_delta_day": net_charm,
             "hedge_theta_burn_pct": hedge_theta_burn_ratio,
             "daily_1sigma_move_pts": daily_1sigma_pts,
+            "horizon_1sigma_move_pts": horizon_1sigma_pts,
+            "otm_sigma_multiple": otm_sigma_multiple,
+            "iv_skew_pct": iv_skew_pct,
+            "iv_skew_per_100pts": iv_skew_per_100pts,
+            "skew_credit_edge_pts": skew_credit_edge_pts,
             "theta_gamma_breakeven_move_pts": theta_gamma_be_pts,
         },
         "sequenced_gtt_plan": sequenced_gtt_plan,
+    }
+
+
+def compute_chain_oi_and_skew_diagnostics(
+    forward: float,
+    t_days: float,
+    chain: List[Dict[str, Any]],
+    r: float = RISK_FREE_RATE_DEFAULT,
+) -> Dict[str, Any]:
+    """
+    Computes chain-wide Open Interest (OI) walls, Put-Call Ratio (PCR), ATM IV,
+    horizon 1-SD boundaries, and 25-Delta Put-Call Risk-Reversal Skew.
+    Separates the OI universe (allows ltp <= 0) from the IV/Greeks universe (requires ltp > 0),
+    and returns None for IV-derived fields when no reliable IV can be solved.
+    """
+    T_years = max(float(t_days), 0.0) / 365.0
+    ce_price_rows: Dict[int, Dict[str, float]] = {}
+    pe_price_rows: Dict[int, Dict[str, float]] = {}
+    ce_oi_by_strike: Dict[int, float] = {}
+    pe_oi_by_strike: Dict[int, float] = {}
+
+    for row in chain:
+        if not isinstance(row, dict) or "strike" not in row:
+            continue
+        kind = str(row.get("type", "")).strip().upper()
+        if kind not in ("CE", "PE"):
+            continue
+        k = int(row["strike"])
+        if k <= 0:
+            continue
+
+        # 1) Open Interest universe: ingest valid strike/type rows even if LTP <= 0
+        raw_oi = row.get("oi", None)
+        if raw_oi is not None:
+            oi_val = max(0.0, float(raw_oi))
+            if kind == "CE":
+                ce_oi_by_strike[k] = oi_val
+            else:
+                pe_oi_by_strike[k] = oi_val
+
+        # 2) Price / IV universe: require strictly positive LTP
+        ltp = float(row.get("ltp", 0.0) or 0.0)
+        if ltp <= 0:
+            continue
+        entry = {
+            "strike": float(k),
+            "ltp": ltp,
+            "oi": max(0.0, float(raw_oi)) if raw_oi is not None else 0.0,
+            "oi_change": float(row.get("oi_change", 0.0) or 0.0),
+            "volume": max(0.0, float(row.get("volume", 0.0) or 0.0)),
+            "bid": float(row.get("bid", 0.0) or 0.0),
+            "ask": float(row.get("ask", 0.0) or 0.0),
+        }
+        if kind == "CE":
+            ce_price_rows[k] = entry
+        else:
+            pe_price_rows[k] = entry
+
+    # Estimate ATM IV without fabricating a fallback value when IV solve fails
+    all_price_strikes = sorted(set(ce_price_rows.keys()) | set(pe_price_rows.keys()))
+    atm_strike: Optional[int] = None
+    atm_iv_dec: Optional[float] = None
+    atm_iv_reliable = False
+
+    if all_price_strikes and T_years > 0 and forward > 0:
+        nearest_k = min(all_price_strikes, key=lambda k: abs(k - forward))
+        atm_strike = nearest_k
+        ivs_near: List[float] = []
+        # Check nearest strike first; if far from forward (> 1.0% away), blend up to 3 nearest reliable OTM strikes
+        candidate_strikes = (
+            [nearest_k]
+            if abs(nearest_k - forward) <= max(150.0, forward * 0.006)
+            else sorted(all_price_strikes, key=lambda k: abs(k - forward))[:3]
+        )
+        for ck in candidate_strikes:
+            if ck in ce_price_rows and ck >= forward - 100.0:
+                iv_c, ok_c, _ = implied_vol_with_status(forward, ck, T_years, ce_price_rows[ck]["ltp"], "CE", r)
+                if ok_c:
+                    ivs_near.append(iv_c)
+            if ck in pe_price_rows and ck <= forward + 100.0:
+                iv_p, ok_p, _ = implied_vol_with_status(forward, ck, T_years, pe_price_rows[ck]["ltp"], "PE", r)
+                if ok_p:
+                    ivs_near.append(iv_p)
+        if ivs_near:
+            atm_iv_dec = sum(ivs_near) / len(ivs_near)
+            atm_iv_reliable = True
+
+    if atm_iv_reliable and atm_iv_dec is not None:
+        atm_iv_pct: Optional[float] = round(atm_iv_dec * 100.0, 2)
+        horizon_1sigma_pts: Optional[float] = round(forward * atm_iv_dec * math.sqrt(T_years), 1)
+        upper_1sigma: Optional[float] = round(forward + horizon_1sigma_pts, 2)
+        lower_1sigma: Optional[float] = round(forward - horizon_1sigma_pts, 2)
+    else:
+        atm_iv_pct = None
+        horizon_1sigma_pts = None
+        upper_1sigma = None
+        lower_1sigma = None
+
+    # OTM Call OI walls (strictly OTM K > forward, fallback K >= forward - 50)
+    # & OTM Put OI walls (strictly OTM K < forward, fallback K <= forward + 50)
+    otm_ce_oi = {k: oi for k, oi in ce_oi_by_strike.items() if k > forward and oi > 0}
+    if not otm_ce_oi:
+        otm_ce_oi = {k: oi for k, oi in ce_oi_by_strike.items() if k >= forward - 50.0 and oi > 0}
+    otm_pe_oi = {k: oi for k, oi in pe_oi_by_strike.items() if k < forward and oi > 0}
+    if not otm_pe_oi:
+        otm_pe_oi = {k: oi for k, oi in pe_oi_by_strike.items() if k <= forward + 50.0 and oi > 0}
+
+    ce_sorted_by_oi = sorted(otm_ce_oi.items(), key=lambda kv: kv[1], reverse=True)
+    pe_sorted_by_oi = sorted(otm_pe_oi.items(), key=lambda kv: kv[1], reverse=True)
+
+    max_call_oi_strike = ce_sorted_by_oi[0][0] if ce_sorted_by_oi else None
+    max_call_oi_value = int(ce_sorted_by_oi[0][1]) if ce_sorted_by_oi else 0
+    second_call_oi_strike = ce_sorted_by_oi[1][0] if len(ce_sorted_by_oi) > 1 else None
+
+    max_put_oi_strike = pe_sorted_by_oi[0][0] if pe_sorted_by_oi else None
+    max_put_oi_value = int(pe_sorted_by_oi[0][1]) if pe_sorted_by_oi else 0
+    second_put_oi_strike = pe_sorted_by_oi[1][0] if len(pe_sorted_by_oi) > 1 else None
+
+    total_ce_oi = sum(ce_oi_by_strike.values())
+    total_pe_oi = sum(pe_oi_by_strike.values())
+    chain_pcr_oi = round(total_pe_oi / total_ce_oi, 3) if (total_ce_oi > 0 and total_pe_oi > 0) else None
+
+    # 25-Delta Risk-Reversal Skew: interpolate at |Delta| = 0.25 when bracketed, else nearest within +/-0.08
+    def _solve_25d_wing(rows: Dict[int, Dict[str, float]], opt_kind: str) -> Tuple[Optional[float], Optional[int], Optional[float]]:
+        pts: List[Tuple[float, float, int]] = []
+        if T_years <= 0 or forward <= 0:
+            return None, None, None
+        for k, v in sorted(rows.items()):
+            if (opt_kind == "CE" and k <= forward) or (opt_kind == "PE" and k >= forward):
+                continue
+            g = compute_greeks(forward, k, t_days, v["ltp"], opt_kind, r)
+            if g["iv_reliable"]:
+                pts.append((abs(g["delta"]), g["iv_pct"], k))
+        if not pts:
+            return None, None, None
+        nearest = min(pts, key=lambda item: abs(item[0] - 0.25))
+        # Check for bracketing pair around 0.25 within [0.12, 0.42]
+        above = [p for p in pts if 0.25 <= p[0] <= 0.42]
+        below = [p for p in pts if 0.12 <= p[0] <= 0.25]
+        if above and below:
+            p_hi = min(above, key=lambda item: item[0] - 0.25)
+            p_lo = max(below, key=lambda item: item[0])
+            if p_hi[2] != p_lo[2] and abs(p_hi[0] - p_lo[0]) > 1e-6:
+                w = (0.25 - p_lo[0]) / (p_hi[0] - p_lo[0])
+                interp_iv = round(p_lo[1] + w * (p_hi[1] - p_lo[1]), 2)
+                return interp_iv, nearest[2], round(nearest[0], 3)
+        if abs(nearest[0] - 0.25) <= 0.08:
+            return round(nearest[1], 2), nearest[2], round(nearest[0], 3)
+        return None, None, None
+
+    ce_25d_iv, ce_25d_strike, ce_25d_delta = _solve_25d_wing(ce_price_rows, "CE")
+    pe_25d_iv, pe_25d_strike, pe_25d_delta = _solve_25d_wing(pe_price_rows, "PE")
+
+    put_call_skew_25d_pct = (
+        round(pe_25d_iv - ce_25d_iv, 2) if (pe_25d_iv is not None and ce_25d_iv is not None) else None
+    )
+
+    return {
+        "atm_strike": atm_strike,
+        "atm_iv_reliable": atm_iv_reliable,
+        "atm_iv_pct": atm_iv_pct,
+        "horizon_1sigma_pts": horizon_1sigma_pts,
+        "upper_1sigma_level": upper_1sigma,
+        "lower_1sigma_level": lower_1sigma,
+        "oi_available": bool(max_call_oi_value > 0 or max_put_oi_value > 0),
+        "max_call_oi_strike": max_call_oi_strike,
+        "max_call_oi": max_call_oi_value,
+        "secondary_call_oi_strike": second_call_oi_strike,
+        "max_put_oi_strike": max_put_oi_strike,
+        "max_put_oi": max_put_oi_value,
+        "secondary_put_oi_strike": second_put_oi_strike,
+        "total_call_oi": int(total_ce_oi),
+        "total_put_oi": int(total_pe_oi),
+        "ce_oi_strike_count": len(ce_oi_by_strike),
+        "pe_oi_strike_count": len(pe_oi_by_strike),
+        "chain_pcr_oi": chain_pcr_oi,
+        "call_25d_strike": ce_25d_strike,
+        "call_25d_delta": ce_25d_delta,
+        "call_25d_iv_pct": ce_25d_iv,
+        "put_25d_strike": pe_25d_strike,
+        "put_25d_delta": pe_25d_delta,
+        "put_25d_iv_pct": pe_25d_iv,
+        "put_call_skew_25d_pct": put_call_skew_25d_pct,
     }
 
 
@@ -1024,15 +1247,33 @@ def rank_candidate_spreads(
     forward: float,
     t_days: float,
     bias: str,
-    chain: List[Dict[str, float]],
+    chain: List[Dict[str, Any]],
     lot_size: int = LOT_SIZE_DEFAULT,
     r: float = RISK_FREE_RATE_DEFAULT,
+    widths: Tuple[int, ...] = (150, 200, 250, 300),
 ) -> Dict[str, Any]:
     """
-    Ranks candidate 150/200/250-pt spreads from option chain quotes.
-    Filters ELIGIBLE candidates FIRST (fixes late-filtering bug where a high-score candidate
-    failing a gate blocked valid passing candidates), and enforces a strict NO_POSITION gate.
+    Ranks candidate vertical credit spreads (150/200/250/300-pt widths) from option chain quotes.
+    Integrates:
+      1. Discounted Black-76 Greeks, Vertical No-Arbitrage Validation & Exact Zerodha+NSE statutory charges
+      2. Open Interest (OI) build-up, strike OI wall concentration & cumulative OTM OI shield
+      3. Vertical Volatility Skew (IV_short - IV_long), theoretical skew credit edge (pts) & skew-adjusted PoP
+      4. Two-Tier Edge Gate:
+         - CORE_INCOME: 0.16 <= |Delta_s| <= 0.42, width <= 250, Credit/Width >= 18%, Net Theta >= +1.5/day, Cushion >= 40 pts
+         - HIGH_POP_1SD: 0.12 <= |Delta_s| <= 0.22, Terminal PoP >= 80%, OTM >= 0.85 SD (both leg & ATM IV),
+           Credit/Width >= 10%, Net Theta >= +1.5/day, backed by institutional OI wall/shield
+    Filters ELIGIBLE candidates FIRST and enforces a strict NO_POSITION gate.
     """
+    if float(forward) <= 0:
+        raise ValueError("forward must be > 0.")
+    if float(t_days) <= 0:
+        raise ValueError("t_days must be > 0 for spread ranking.")
+    if int(lot_size) <= 0:
+        raise ValueError("lot_size must be > 0.")
+    valid_widths = tuple(int(w) for w in widths if int(w) > 0)
+    if not valid_widths:
+        raise ValueError("widths must contain at least one positive strike width.")
+
     b_clean = str(bias).strip().lower()
     if b_clean in ("bear", "bear_call", "bearish", "ce"):
         opt_type = "CE"
@@ -1041,102 +1282,337 @@ def rank_candidate_spreads(
     else:
         raise ValueError(f"Unsupported bias '{bias}'. Use 'bear_call' or 'bull_put'.")
 
-    quotes = {
-        int(row["strike"]): float(row["ltp"])
-        for row in chain
-        if str(row["type"]).strip().upper() == opt_type and float(row["ltp"]) > 0
-    }
+    chain_diag = compute_chain_oi_and_skew_diagnostics(forward, t_days, chain, r)
+
+    quotes: Dict[int, Dict[str, Any]] = {}
+    for row in chain:
+        if not isinstance(row, dict) or "strike" not in row:
+            continue
+        if str(row.get("type", "")).strip().upper() != opt_type:
+            continue
+        ltp = float(row.get("ltp", 0.0) or 0.0)
+        if ltp <= 0:
+            continue
+        k = int(row["strike"])
+        if k <= 0:
+            continue
+        raw_oi = row.get("oi", None)
+        has_oi = raw_oi is not None
+        oi_val = max(0.0, float(raw_oi)) if has_oi else 0.0
+        bid_val = float(row.get("bid", 0.0) or 0.0)
+        ask_val = float(row.get("ask", 0.0) or 0.0)
+        crossed = bool(bid_val > 0 and ask_val > 0 and bid_val > ask_val)
+        mid_val = 0.5 * (bid_val + ask_val) if (bid_val > 0 and ask_val > 0 and not crossed) else ltp
+        valid_touch = bool(
+            bid_val > 0
+            and ask_val > 0
+            and not crossed
+            and (ask_val - bid_val) / max(mid_val, 1e-6) <= 0.25
+            and abs(mid_val - ltp) / max(ltp, 1e-6) <= 0.25
+        )
+        quotes[k] = {
+            "ltp": ltp,
+            "has_oi": has_oi,
+            "oi": oi_val,
+            "oi_change": float(row.get("oi_change", 0.0) or 0.0),
+            "bid": bid_val,
+            "ask": ask_val,
+            "crossed": crossed,
+            "valid_touch": valid_touch,
+        }
+
     strikes = sorted(quotes.keys())
     all_candidates: List[Dict[str, Any]] = []
     eligible_candidates: List[Dict[str, Any]] = []
+    core_income_candidates: List[Dict[str, Any]] = []
+    high_pop_candidates: List[Dict[str, Any]] = []
 
     Q = int(lot_size)
     T_years = max(float(t_days), 0.01) / 365.0
+    df = math.exp(-r * T_years)
+
+    # Wing OI statistics for normalization (strictly OTM wing strikes)
+    otm_strikes = [k for k in strikes if (k > forward if opt_type == "CE" else k < forward)]
+    wing_ois = [quotes[k]["oi"] for k in otm_strikes if quotes[k]["has_oi"] and quotes[k]["oi"] > 0]
+    max_wing_oi = max(wing_ois) if wing_ois else 0.0
+    total_wing_oi = sum(wing_ois) if wing_ois else 0.0
+    primary_wall_strike = (
+        chain_diag["max_call_oi_strike"] if opt_type == "CE" else chain_diag["max_put_oi_strike"]
+    )
+    secondary_wall_strike = (
+        chain_diag["secondary_call_oi_strike"] if opt_type == "CE" else chain_diag["secondary_put_oi_strike"]
+    )
 
     for s_short in strikes:
-        for width in (150, 200, 250):
+        for width in valid_widths:
             s_long = s_short + width if opt_type == "CE" else s_short - width
             if s_long not in quotes:
                 continue
-            p_short, p_long = quotes[s_short], quotes[s_long]
-            credit = round(p_short - p_long, 2)
-            if credit <= 12.0:
+            q_short, q_long = quotes[s_short], quotes[s_long]
+            p_short, p_long = q_short["ltp"], q_long["ltp"]
+
+            # Use executable bid/ask touch ONLY when both legs have valid non-crossed touch quotes
+            if q_short["valid_touch"] and q_long["valid_touch"]:
+                exec_short = q_short["bid"]
+                exec_long = q_long["ask"]
+                pricing_basis = "bid_ask_touch"
+            else:
+                exec_short = p_short
+                exec_long = p_long
+                pricing_basis = "ltp"
+
+            credit = round(exec_short - exec_long, 2)
+            # Enforce minimum credit AND strict vertical no-arbitrage upper bound (credit < width * df)
+            if credit <= 12.0 or credit >= width * df:
                 continue
 
             g_s = compute_greeks(forward, s_short, t_days, p_short, opt_type, r)
             g_l = compute_greeks(forward, s_long, t_days, p_long, opt_type, r)
             if not (g_s["iv_reliable"] and g_l["iv_reliable"]):
                 continue
-            if not (0.16 <= abs(g_s["delta"]) <= 0.42):
+            abs_delta_s = abs(g_s["delta"])
+            if not (0.12 <= abs_delta_s <= 0.42):
                 continue
 
             charges = compute_zerodha_nse_charges(
-                buy_turnover_rs=(p_long + p_short * 0.5) * Q,
-                sell_turnover_rs=(p_short + p_long * 0.5) * Q,
+                buy_turnover_rs=(exec_long + exec_short * 0.5) * Q,
+                sell_turnover_rs=(exec_short + exec_long * 0.5) * Q,
                 num_orders=4,
             )["total_charges_rs"]
 
             net_theta = round(-g_s["theta_pts_day"] + g_l["theta_pts_day"], 2)
             net_gamma = round(-g_s["gamma"] + g_l["gamma"], 6)
+            net_vega = round(-g_s["vega_pts_1pct"] + g_l["vega_pts_1pct"], 2)
             max_prof_net = round(credit * Q - charges, 0)
             max_loss_net = round((width - credit) * Q + charges, 0)
+            if max_prof_net <= 0 or max_loss_net <= 0:
+                continue
+
             rr_pct = round((credit / width) * 100.0, 1)
             distance_pts = round((s_short - forward) if opt_type == "CE" else (forward - s_short), 1)
             if distance_pts <= 0:
                 continue
 
-            # Breakeven and Terminal PoP
+            # Breakeven, Horizon 1-SD multiples (both short-leg IV and chain ATM IV), and Terminal PoP
             be = round(s_short + credit - charges / Q, 2) if opt_type == "CE" else round(s_short - credit + charges / Q, 2)
             iv_s = max(0.01, g_s["iv_pct"] / 100.0)
+            iv_l = max(0.01, g_l["iv_pct"] / 100.0)
+            leg_1sigma_pts = forward * iv_s * math.sqrt(T_years)
+            otm_sigma_mult = round(distance_pts / leg_1sigma_pts, 2) if leg_1sigma_pts > 0 else 0.0
+            atm_1sigma_pts = chain_diag["horizon_1sigma_pts"]
+            otm_atm_sigma_mult = (
+                round(distance_pts / atm_1sigma_pts, 2)
+                if (atm_1sigma_pts is not None and atm_1sigma_pts > 0)
+                else otm_sigma_mult
+            )
+            effective_sigma_mult = (
+                otm_sigma_mult
+                if otm_atm_sigma_mult >= 0.72
+                else min(otm_sigma_mult, otm_atm_sigma_mult)
+            )
+
             d1_be = (math.log(forward / be) + 0.5 * iv_s**2 * T_years) / (iv_s * math.sqrt(T_years))
             d2_be = d1_be - iv_s * math.sqrt(T_years)
             pop_pct = round((norm_cdf(-d2_be) if opt_type == "CE" else norm_cdf(d2_be)) * 100.0, 1)
 
-            passes_gate = rr_pct >= 18.0 and net_theta >= 1.5 and distance_pts >= 40.0
-            score = round(rr_pct + net_theta * 3.5 + (distance_pts / 25.0) + (pop_pct * 0.15), 2)
+            # Vertical Volatility Skew metrics (Short IV vs Long IV) using consistent executable long price
+            iv_skew_pct = round(g_s["iv_pct"] - g_l["iv_pct"], 2)
+            iv_skew_per_100pts = round(iv_skew_pct / (width / 100.0), 2) if width > 0 else 0.0
+            long_flat_price = bs76_price(forward, s_long, T_years, iv_s, opt_type, r)
+            skew_credit_edge_pts = round(long_flat_price - exec_long, 2)
+
+            # Skew-adjusted terminal PoP (Breeden-Litzenberger digital skew slope adjustment)
+            # d(sigma)/dK over the spread wing
+            dsigma_dk = ((iv_l - iv_s) / width) if opt_type == "CE" else ((iv_s - iv_l) / width)
+            digital_vega_adjust = norm_pdf(d2_be) * math.sqrt(T_years) * be * dsigma_dk * (1.0 if opt_type == "CE" else -1.0)
+            pop_skew_adj_pct = round(max(1.0, min(99.5, pop_pct + digital_vega_adjust * 100.0)), 1)
+
+            # Open Interest (OI) Wall & Cumulative OTM Shield metrics
+            short_oi = int(q_short["oi"])
+            long_oi = int(q_long["oi"])
+            both_legs_have_oi = bool(q_short["has_oi"] and q_long["has_oi"])
+            if max_wing_oi > 0:
+                short_oi_wall_ratio = round(short_oi / max_wing_oi, 3) if q_short["has_oi"] else 0.0
+                long_oi_wall_ratio = round(long_oi / max_wing_oi, 3) if q_long["has_oi"] else 0.0
+                not_unwinding = bool(q_short["oi_change"] >= -0.25 * short_oi) if short_oi > 0 else False
+                if opt_type == "CE":
+                    shield_oi = sum(quotes[k]["oi"] for k in otm_strikes if forward < k <= s_short and quotes[k]["has_oi"])
+                    wall_in_interval = bool(
+                        primary_wall_strike is not None
+                        and forward < primary_wall_strike <= s_long
+                        and short_oi_wall_ratio >= 0.35
+                    )
+                    secondary_wall_backed = bool(
+                        secondary_wall_strike is not None
+                        and primary_wall_strike is not None
+                        and secondary_wall_strike <= s_short <= primary_wall_strike <= s_long
+                        and short_oi_wall_ratio >= 0.25
+                    )
+                    backed_by_wall = bool(both_legs_have_oi and not_unwinding and (wall_in_interval or secondary_wall_backed))
+                else:
+                    shield_oi = sum(quotes[k]["oi"] for k in otm_strikes if s_short <= k < forward and quotes[k]["has_oi"])
+                    wall_in_interval = bool(
+                        primary_wall_strike is not None
+                        and s_long <= primary_wall_strike < forward
+                        and short_oi_wall_ratio >= 0.35
+                    )
+                    secondary_wall_backed = bool(
+                        secondary_wall_strike is not None
+                        and primary_wall_strike is not None
+                        and s_long <= primary_wall_strike <= s_short <= secondary_wall_strike
+                        and short_oi_wall_ratio >= 0.25
+                    )
+                    backed_by_wall = bool(both_legs_have_oi and not_unwinding and (wall_in_interval or secondary_wall_backed))
+                cum_oi_shield_ratio = round(shield_oi / total_wing_oi, 3) if total_wing_oi > 0 else 0.0
+                # Scale-invariant OI liquidity check (works identically for OI in shares or contracts)
+                short_oi_ok = (short_oi >= 0.05 * max_wing_oi) if q_short["has_oi"] else True
+                long_oi_ok = (long_oi >= 0.02 * max_wing_oi) if q_long["has_oi"] else True
+                oi_liquid = bool(short_oi_ok and long_oi_ok)
+                high_pop_oi_verified = bool(
+                    both_legs_have_oi
+                    and short_oi >= 0.05 * max_wing_oi
+                    and long_oi >= 0.02 * max_wing_oi
+                    and backed_by_wall
+                )
+            else:
+                short_oi_wall_ratio = 0.0
+                long_oi_wall_ratio = 0.0
+                cum_oi_shield_ratio = 0.0
+                backed_by_wall = False
+                oi_liquid = True
+                high_pop_oi_verified = False
+
+            # Two-Tier Edge Gate:
+            # 1) CORE_INCOME: standard >= 18% credit/width, 0.16 <= |Delta_s| <= 0.42, Net Theta >= +1.5/day, Cushion >= 40 pts
+            passes_core_gate = (
+                0.16 <= abs_delta_s <= 0.42
+                and width <= 250
+                and rr_pct >= 18.0
+                and net_theta >= 1.5
+                and distance_pts >= 40.0
+                and oi_liquid
+            )
+            # 2) HIGH_POP_1SD: >= 80% PoP, >= 0.85 SD cushion (both leg & ATM IV), 0.12 <= |Delta_s| <= 0.24,
+            #    Credit/Width >= 10%, Net Theta >= +1.5/day, bounded skew cost, and verified OI wall backing
+            passes_high_pop_gate = (
+                0.12 <= abs_delta_s <= 0.24
+                and pop_pct >= 80.0
+                and effective_sigma_mult >= 0.85
+                and rr_pct >= max(10.0, round((100.0 - pop_pct) * 0.60, 1))
+                and skew_credit_edge_pts >= -6.0
+                and net_theta >= 1.5
+                and distance_pts >= 40.0
+                and high_pop_oi_verified
+            )
+            passes_gate = passes_core_gate or passes_high_pop_gate
+            gate_tier = (
+                "CORE_INCOME"
+                if passes_core_gate
+                else ("HIGH_POP_1SD" if passes_high_pop_gate else "FAILED")
+            )
+
+            # Composite Quantitative Score:
+            # - Base edge score
+            base_score = rr_pct + net_theta * 3.5 + (distance_pts / 25.0) + (pop_pct * 0.15)
+            # - OI structural wall bonus (up to +6.0 pts when short & wing strikes sit at major OI walls)
+            oi_bonus = (
+                round(
+                    3.0 * short_oi_wall_ratio
+                    + 1.5 * cum_oi_shield_ratio
+                    + 1.0 * long_oi_wall_ratio
+                    + (1.0 if backed_by_wall else 0.0),
+                    2,
+                )
+                if max_wing_oi > 0
+                else 0.0
+            )
+            # - Single non-redundant volatility skew adjustment (bounded [-2.5, +2.5])
+            skew_adj = round(max(-2.5, min(2.5, skew_credit_edge_pts * 0.5)), 2)
+            # - 1-SD structural safety bonus for OI-backed high-PoP spreads
+            sigma_bonus = round(2.5 if (effective_sigma_mult >= 0.90 and pop_pct >= 80.0 and backed_by_wall) else 0.0, 2)
+
+            score = round(base_score + oi_bonus + skew_adj + sigma_bonus, 2)
 
             cand = {
                 "strategy": f"{'Bear Call' if opt_type == 'CE' else 'Bull Put'} {s_short}/{s_long} {opt_type}",
                 "short_strike": s_short,
                 "long_strike": s_long,
                 "width": width,
+                "pricing_basis": pricing_basis,
                 "net_credit_pts": credit,
                 "estimated_charges_rs": charges,
                 "max_profit_net_rs": max_prof_net,
                 "max_loss_net_rs": max_loss_net,
                 "breakeven_expiry": be,
                 "pop_terminal_pct": pop_pct,
+                "pop_skew_adj_pct": pop_skew_adj_pct,
                 "credit_to_width_pct": rr_pct,
                 "short_delta": g_s["delta"],
                 "net_delta": round(-g_s["delta"] + g_l["delta"], 3),
                 "net_gamma": net_gamma,
                 "net_theta_pts_day": net_theta,
                 "net_theta_rs_day": round(net_theta * Q, 0),
+                "net_vega_pts_1pct": net_vega,
                 "otm_cushion_pts": distance_pts,
+                "otm_sigma_multiple": otm_sigma_mult,
+                "otm_atm_sigma_multiple": otm_atm_sigma_mult,
+                "short_iv_pct": g_s["iv_pct"],
+                "long_iv_pct": g_l["iv_pct"],
+                "iv_skew_pct": iv_skew_pct,
+                "iv_skew_per_100pts": iv_skew_per_100pts,
+                "skew_credit_edge_pts": skew_credit_edge_pts,
+                "short_oi": short_oi,
+                "long_oi": long_oi,
+                "short_oi_change": round(q_short["oi_change"], 0),
+                "short_oi_wall_ratio": short_oi_wall_ratio,
+                "cum_oi_shield_ratio": cum_oi_shield_ratio,
+                "backed_by_oi_wall": backed_by_wall,
+                "oi_liquid": oi_liquid,
+                "gate_tier": gate_tier,
                 "passes_edge_gate": passes_gate,
+                "score_breakdown": {
+                    "base_score": round(base_score, 2),
+                    "oi_bonus": oi_bonus,
+                    "skew_adjustment": skew_adj,
+                    "sigma_bonus": sigma_bonus,
+                },
                 "score": score,
             }
             all_candidates.append(cand)
             if passes_gate:
                 eligible_candidates.append(cand)
+                if passes_core_gate:
+                    core_income_candidates.append(cand)
+                if passes_high_pop_gate:
+                    high_pop_candidates.append(cand)
 
     all_candidates.sort(key=lambda x: x["score"], reverse=True)
     eligible_candidates.sort(key=lambda x: x["score"], reverse=True)
+    core_income_candidates.sort(key=lambda x: x["score"], reverse=True)
+    high_pop_candidates.sort(
+        key=lambda x: (x["pop_terminal_pct"] + 5.0 * x["short_oi_wall_ratio"] + x["net_theta_pts_day"]),
+        reverse=True,
+    )
 
     if not eligible_candidates:
         return {
             "verdict": "NO_POSITION_RECOMMENDED",
             "reason": (
-                "No candidate spread passes all edge gates (requires >= 18% credit-to-width ratio, "
-                ">= +1.5 pts/day net Theta, >= 40 pts OTM cushion, and 0.16-0.42 short |Delta|)."
+                "No candidate spread passes edge gates (CORE_INCOME requires >= 18% credit-to-width, "
+                "0.16-0.42 |Delta|; HIGH_POP_1SD requires >= 80% PoP, >= 0.85 SD cushion, >= 10% credit-to-width, "
+                "and verified OI wall backing; both require >= +1.5 pts/day net Theta and >= 40 pts OTM cushion)."
             ),
+            "chain_diagnostics": chain_diag,
             "top_candidates": all_candidates[:3],
         }
 
     return {
         "verdict": "ENTER_BEST_SPREAD",
+        "chain_diagnostics": chain_diag,
         "best_spread": eligible_candidates[0],
-        "alternatives": eligible_candidates[1:4],
+        "best_core_income_spread": core_income_candidates[0] if core_income_candidates else None,
+        "best_high_pop_1sd_spread": high_pop_candidates[0] if high_pop_candidates else None,
+        "alternatives": eligible_candidates[1:5],
     }
 
 
@@ -1144,12 +1620,15 @@ if __name__ == "__main__":
     if len(sys.argv) > 1:
         payload = json.loads(sys.argv[1])
         mode = payload.get("mode", "evaluate")
+        params = payload.get("params", {})
         if mode == "evaluate":
-            res = evaluate_live_credit_spread(**payload["params"])
+            res = evaluate_live_credit_spread(**params)
         elif mode == "parity":
-            res = implied_forward_from_pair(**payload["params"])
+            res = implied_forward_from_pair(**params)
         elif mode == "charges":
-            res = compute_zerodha_nse_charges(**payload["params"])
+            res = compute_zerodha_nse_charges(**params)
+        elif mode == "rank":
+            res = rank_candidate_spreads(**params)
         else:
-            res = rank_candidate_spreads(**payload["params"])
+            raise ValueError(f"Unsupported mode '{mode}'. Expected 'evaluate', 'rank', 'parity', or 'charges'.")
         print(json.dumps(res, indent=2))

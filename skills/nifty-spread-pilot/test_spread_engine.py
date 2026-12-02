@@ -216,6 +216,103 @@ class TestSpreadEngine(unittest.TestCase):
         res = se.rank_candidate_spreads(forward=22550.0, t_days=5.0, bias="bull_put", chain=chain, lot_size=65)
         self.assertEqual(res["verdict"], "ENTER_BEST_SPREAD")
         self.assertEqual(res["best_spread"]["short_strike"], 22450)
+        self.assertEqual(res["best_spread"]["gate_tier"], "CORE_INCOME")
+
+    def test_oi_walls_skew_and_high_pop_1sd_gate(self) -> None:
+        chain = [
+            {"strike": 25000, "type": "CE", "ltp": 359.05, "oi": 977275},
+            {"strike": 25000, "type": "PE", "ltp": 353.80, "oi": 1850000},
+            {"strike": 25200, "type": "CE", "ltp": 248.10, "oi": 669175},
+            {"strike": 25300, "type": "CE", "ltp": 197.45, "oi": 672100},
+            {"strike": 25400, "type": "CE", "ltp": 157.05, "oi": 775385},
+            {"strike": 25500, "type": "CE", "ltp": 120.75, "oi": 1559675},
+            {"strike": 25600, "type": "CE", "ltp": 88.85, "oi": 603460},
+            {"strike": 25700, "type": "CE", "ltp": 66.30, "oi": 2272140},
+            {"strike": 26000, "type": "CE", "ltp": 34.30, "oi": 3859440},
+            {"strike": 24500, "type": "PE", "ltp": 165.00, "oi": 2400000},
+        ]
+        diag = se.compute_chain_oi_and_skew_diagnostics(forward=25005.5, t_days=9.0, chain=chain)
+        self.assertTrue(diag["oi_available"])
+        self.assertEqual(diag["max_call_oi_strike"], 26000)
+        self.assertEqual(diag["secondary_call_oi_strike"], 25700)
+        self.assertIsNotNone(diag["chain_pcr_oi"])
+        self.assertIsNotNone(diag["put_call_skew_25d_pct"])
+        self.assertGreater(diag["horizon_1sigma_pts"], 500.0)
+
+        res = se.rank_candidate_spreads(forward=25005.5, t_days=9.0, bias="bear_call", chain=chain, lot_size=65)
+        self.assertEqual(res["verdict"], "ENTER_BEST_SPREAD")
+        high_pop = res["best_high_pop_1sd_spread"]
+        self.assertIsNotNone(high_pop)
+        self.assertEqual(high_pop["short_strike"], 25700)
+        self.assertEqual(high_pop["long_strike"], 26000)
+        self.assertEqual(high_pop["width"], 300)
+        self.assertEqual(high_pop["gate_tier"], "HIGH_POP_1SD")
+        self.assertTrue(high_pop["backed_by_oi_wall"])
+        self.assertGreater(high_pop["pop_terminal_pct"], 80.0)
+        self.assertGreater(high_pop["otm_sigma_multiple"], 0.85)
+        self.assertGreater(high_pop["score_breakdown"]["oi_bonus"], 2.0)
+
+    def test_reviewer_edge_cases_oi_skew_touch_and_arbitrage(self) -> None:
+        # 1. Zero-LTP strike with massive OI must still register as the primary OI wall
+        chain_zero_ltp_wall = [
+            {"strike": 25000, "type": "CE", "ltp": 359.05, "oi": 500000},
+            {"strike": 25000, "type": "PE", "ltp": 353.80, "oi": 600000},
+            {"strike": 25500, "type": "CE", "ltp": 120.75, "oi": 900000},
+            {"strike": 26000, "type": "CE", "ltp": 0.0, "oi": 5000000},
+        ]
+        diag = se.compute_chain_oi_and_skew_diagnostics(forward=25005.5, t_days=9.0, chain=chain_zero_ltp_wall)
+        self.assertEqual(diag["max_call_oi_strike"], 26000)
+        self.assertEqual(diag["secondary_call_oi_strike"], 25500)
+
+        # 2. Unreliable / zero-price chain must report atm_iv_reliable=False and None 1-sigma levels
+        empty_price_diag = se.compute_chain_oi_and_skew_diagnostics(
+            forward=25000.0, t_days=9.0, chain=[{"strike": 25500, "type": "CE", "ltp": 0.0, "oi": 1000}]
+        )
+        self.assertFalse(empty_price_diag["atm_iv_reliable"])
+        self.assertIsNone(empty_price_diag["atm_iv_pct"])
+        self.assertIsNone(empty_price_diag["horizon_1sigma_pts"])
+
+        # 3. Crossed bid/ask depth must fall back to "ltp" pricing_basis
+        chain_crossed = [
+            {"strike": 22450, "type": "PE", "ltp": 88.0, "bid": 90.0, "ask": 85.0},
+            {"strike": 22250, "type": "PE", "ltp": 40.0, "bid": 39.0, "ask": 41.0},
+        ]
+        res_crossed = se.rank_candidate_spreads(forward=22550.0, t_days=5.0, bias="bull_put", chain=chain_crossed, lot_size=65)
+        self.assertEqual(res_crossed["best_spread"]["pricing_basis"], "ltp")
+        self.assertIsNone(res_crossed["best_high_pop_1sd_spread"])
+
+        # 4. Debit spread skew_credit_edge_pts must be positive when long wing IV > short ATM IV
+        debit_res = se.evaluate_live_credit_spread(
+            forward=25000.0,
+            t_days=9.0,
+            opt_type="CE",
+            short_strike=25300,
+            short_entry=110.0,
+            short_ltp=110.0,
+            long_strike=25000,
+            long_entry=250.0,
+            long_ltp=250.0,
+            lot_size=65,
+        )
+        # Ensure skew_credit_edge_pts has the same sign as (long_flat_iv_price - long_exec_ref)
+        short_iv = debit_res["greeks"]["short_leg"]["iv_pct"]
+        long_iv = debit_res["greeks"]["long_leg"]["iv_pct"]
+        if long_iv < short_iv:
+            self.assertGreater(debit_res["greeks"]["skew_credit_edge_pts"], 0.0)
+        elif long_iv > short_iv:
+            self.assertLess(debit_res["greeks"]["skew_credit_edge_pts"], 0.0)
+
+        # 5. Bull Put PE OI wall mirror test
+        chain_pe = [
+            {"strike": 25000, "type": "CE", "ltp": 359.05, "oi": 1000000},
+            {"strike": 25000, "type": "PE", "ltp": 353.80, "oi": 1000000},
+            {"strike": 24300, "type": "PE", "ltp": 68.00, "oi": 2500000},
+            {"strike": 24000, "type": "PE", "ltp": 34.00, "oi": 4200000},
+        ]
+        res_pe = se.rank_candidate_spreads(forward=25005.5, t_days=9.0, bias="bull_put", chain=chain_pe, lot_size=65)
+        self.assertIsNotNone(res_pe["best_high_pop_1sd_spread"])
+        self.assertEqual(res_pe["best_high_pop_1sd_spread"]["short_strike"], 24300)
+        self.assertTrue(res_pe["best_high_pop_1sd_spread"]["backed_by_oi_wall"])
 
     def test_sub_millisecond_performance(self) -> None:
         t0 = time.perf_counter()

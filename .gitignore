@@ -18,3 +18,10 @@ node_modules/
 *.key
 .DS_Store
 Thumbs.db
+
+# Personal dated trade notes / local review folders (keep public repo clean)
+20[0-9][0-9]-[0-9][0-9]-[0-9][0-9]-*/
+peer-reviews/
+*.local.json
+*spread_ledger*.json
+

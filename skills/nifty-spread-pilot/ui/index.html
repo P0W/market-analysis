@@ -1,0 +1,963 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>NIFTY Spread Pilot</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <script src="https://unpkg.com/roughjs@4.6.6/bundled/rough.js"></script>
+  <style>
+    :root {
+      --bg: #f8f7f4;
+      --surface: #ffffff;
+      --surface-subtle: #f3f2ee;
+      --border: #e5e3dc;
+      --border-strong: #d4d1c7;
+      --ink: #18181b;
+      --muted: #6b6b70;
+      --accent: #2563eb;
+      --green: #15803d;
+      --green-bg: rgba(21, 128, 61, 0.08);
+      --red: #b91c1c;
+      --red-bg: rgba(185, 28, 28, 0.08);
+      --amber: #b45309;
+      --amber-bg: rgba(180, 83, 9, 0.09);
+      --purple: #6d28d9;
+      --shadow: 0 1px 2px rgba(24, 24, 27, 0.04);
+    }
+
+    [data-theme="dark"] {
+      --bg: #111315;
+      --surface: #181b1f;
+      --surface-subtle: #20242a;
+      --border: #2a2f37;
+      --border-strong: #383e49;
+      --ink: #f4f4f5;
+      --muted: #9ca3af;
+      --accent: #60a5fa;
+      --green: #4ade80;
+      --green-bg: rgba(74, 222, 128, 0.10);
+      --red: #f87171;
+      --red-bg: rgba(248, 113, 113, 0.10);
+      --amber: #fbbf24;
+      --amber-bg: rgba(251, 191, 36, 0.12);
+      --purple: #c084fc;
+      --shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+    }
+
+    * {
+      box-sizing: border-box;
+      font-style: normal;
+    }
+
+    body {
+      margin: 0;
+      padding: 24px 28px 40px;
+      background: var(--bg);
+      color: var(--ink);
+      font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      font-size: 13.5px;
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .shell {
+      max-width: 1240px;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      box-shadow: var(--shadow);
+      padding: 18px 20px;
+    }
+
+    /* Header */
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+      padding: 4px 2px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .brand h1 {
+      margin: 0;
+      font-size: 17px;
+      font-weight: 600;
+      letter-spacing: -0.02em;
+    }
+
+    .badge-subtle {
+      font-family: "JetBrains Mono", monospace;
+      font-size: 11.5px;
+      font-weight: 500;
+      color: var(--muted);
+      background: var(--surface);
+      border: 1px solid var(--border);
+      padding: 3px 9px;
+      border-radius: 6px;
+    }
+
+    .controls {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    select.ctrl-select,
+    button.ctrl-btn {
+      font-family: "Inter", sans-serif;
+      font-size: 12.5px;
+      font-weight: 500;
+      padding: 6px 12px;
+      background: var(--surface);
+      color: var(--ink);
+      border: 1px solid var(--border-strong);
+      border-radius: 7px;
+      cursor: pointer;
+      transition: background 0.12s ease, border-color 0.12s ease;
+    }
+
+    select.ctrl-select:hover,
+    button.ctrl-btn:hover {
+      background: var(--surface-subtle);
+    }
+
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 5px 11px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+
+    .dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--green);
+    }
+    .dot.offline { background: var(--red); }
+
+    /* 4 Clean KPI Cards */
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 14px;
+    }
+    @media (max-width: 920px) {
+      .kpi-grid { grid-template-columns: repeat(2, 1fr); }
+    }
+
+    .kpi-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 15px 18px;
+      box-shadow: var(--shadow);
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .kpi-label {
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--muted);
+    }
+
+    .kpi-val {
+      font-family: "JetBrains Mono", monospace;
+      font-size: 21px;
+      font-weight: 600;
+      letter-spacing: -0.02em;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .kpi-sub {
+      font-size: 12px;
+      color: var(--muted);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .verdict-pill {
+      display: inline-flex;
+      align-items: center;
+      align-self: flex-start;
+      padding: 3px 10px;
+      border-radius: 6px;
+      font-size: 12px;
+      font-weight: 600;
+      letter-spacing: 0.01em;
+      background: var(--green-bg);
+      color: var(--green);
+      margin-top: 2px;
+    }
+    .verdict-pill.warn { background: var(--amber-bg); color: var(--amber); }
+    .verdict-pill.danger { background: var(--red-bg); color: var(--red); }
+
+    /* Calm AI Summary Bar */
+    .insight-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 11px 16px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      font-size: 13px;
+      color: var(--ink);
+    }
+
+    .insight-bar .meta {
+      font-family: "JetBrains Mono", monospace;
+      font-size: 11.5px;
+      color: var(--muted);
+      white-space: nowrap;
+    }
+
+    /* Section Headings */
+    .card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 14px;
+    }
+
+    .card-head h2 {
+      margin: 0;
+      font-size: 14px;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+    }
+
+    /* Chart */
+    .canvas-wrap {
+      position: relative;
+      width: 100%;
+      height: 310px;
+    }
+
+    canvas#payoffCanvas {
+      width: 100%;
+      height: 100%;
+      display: block;
+      cursor: crosshair;
+    }
+
+    .chart-tooltip {
+      position: absolute;
+      pointer-events: none;
+      display: none;
+      background: var(--surface);
+      color: var(--ink);
+      border: 1px solid var(--border-strong);
+      border-radius: 8px;
+      padding: 9px 12px;
+      font-size: 12px;
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.08);
+      z-index: 10;
+      min-width: 195px;
+    }
+
+    .legend-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 20px;
+      margin-top: 12px;
+      padding-top: 10px;
+      border-top: 1px solid var(--border);
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .legend-item { display: inline-flex; align-items: center; gap: 7px; }
+    .swatch { width: 14px; height: 2.5px; border-radius: 2px; display: inline-block; }
+
+    /* Clean 2-Column Details */
+    .details-grid {
+      display: grid;
+      grid-template-columns: 1fr 1.15fr;
+      gap: 16px;
+    }
+    @media (max-width: 980px) {
+      .details-grid { grid-template-columns: 1fr; }
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12.5px;
+    }
+
+    th, td {
+      padding: 8px 6px;
+      text-align: left;
+      border-bottom: 1px solid var(--border);
+    }
+
+    tbody tr:last-child td {
+      border-bottom: none;
+    }
+
+    th {
+      font-size: 11.5px;
+      font-weight: 500;
+      color: var(--muted);
+      padding-top: 2px;
+    }
+
+    .mono, .num {
+      font-family: "JetBrains Mono", monospace;
+      font-variant-numeric: tabular-nums;
+    }
+    .num { text-align: right; }
+
+    .pos { color: var(--green); font-weight: 600; }
+    .neg { color: var(--red); font-weight: 600; }
+    .warn-txt { color: var(--amber); font-weight: 600; }
+
+    .sub-divider {
+      margin: 14px 0 10px;
+      padding-top: 12px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 12px;
+      color: var(--muted);
+    }
+
+    .kv-strip {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 10px;
+      margin-top: 12px;
+      padding: 10px 12px;
+      background: var(--surface-subtle);
+      border-radius: 8px;
+      font-size: 12px;
+    }
+    .kv-strip .k { color: var(--muted); display: block; font-size: 11px; }
+    .kv-strip .v { font-family: "JetBrains Mono", monospace; font-weight: 500; margin-top: 2px; display: block; }
+
+    .empty-state {
+      padding: 32px;
+      text-align: center;
+    }
+    .empty-state a {
+      display: inline-block;
+      margin-top: 12px;
+      padding: 8px 16px;
+      background: var(--accent);
+      color: #ffffff;
+      border-radius: 7px;
+      font-weight: 500;
+      text-decoration: none;
+    }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <!-- Minimal Header -->
+    <header class="topbar">
+      <div class="brand">
+        <h1>NIFTY Spread Pilot</h1>
+        <span class="badge-subtle" id="spreadBadge">--</span>
+      </div>
+      <div class="controls">
+        <select class="ctrl-select" id="presetSelect" aria-label="Demo Scenario">
+          <option value="bear_call_live">Demo: Bear Call 26200 / 26500</option>
+          <option value="profit_lock_ready">Demo: Zero-Loss Profit Lock</option>
+          <option value="bull_put_1sd">Demo: Bull Put 1-SD</option>
+          <option value="underwater_loss_min">Demo: Loss-Minimization Cap</option>
+        </select>
+        <button class="ctrl-btn" id="refreshBtn">Sync</button>
+        <button class="ctrl-btn" id="themeBtn">Dark</button>
+        <span class="status-pill">
+          <span class="dot" id="sseDot"></span>
+          <span id="connLabel">Live</span>
+          <span class="mono" id="syncCountdown"></span>
+        </span>
+      </div>
+    </header>
+
+    <!-- 4 Clean KPI Tiles -->
+    <section class="kpi-grid" id="kpiGrid">
+      <div class="kpi-card">
+        <span class="kpi-label">Net P&amp;L (After Charges)</span>
+        <span class="kpi-val" id="kpiNetPnl">--</span>
+        <span class="kpi-sub" id="kpiTouchPnl">Touch: --</span>
+      </div>
+      <div class="kpi-card">
+        <span class="kpi-label">NIFTY Spot &amp; Forward</span>
+        <span class="kpi-val" id="kpiSpot">--</span>
+        <span class="kpi-sub" id="kpiForward">Parity F: --</span>
+      </div>
+      <div class="kpi-card">
+        <span class="kpi-label">OTM Cushion &amp; PoP</span>
+        <span class="kpi-val" id="kpiCushion">--</span>
+        <span class="kpi-sub" id="kpiPop">PoP: --</span>
+      </div>
+      <div class="kpi-card">
+        <span class="kpi-label">Regime &amp; Daily Theta</span>
+        <span class="verdict-pill" id="verdictStamp">Waiting</span>
+        <span class="kpi-sub" id="kpiTheta">Theta: --</span>
+      </div>
+    </section>
+
+    <!-- Subtle Tactical Summary -->
+    <div class="insight-bar">
+      <span id="aiNoteText">Connecting to live stream...</span>
+      <span class="meta" id="timestampLabel">--</span>
+    </div>
+
+    <!-- Empty / Auth State -->
+    <div class="card empty-state" id="emptyStateBox" style="display:none;"></div>
+
+    <!-- Clean Sketch Payoff Chart -->
+    <section class="card" id="chartCard">
+      <div class="card-head">
+        <h2>Payoff Profile &amp; GTT Trigger Zones</h2>
+        <span class="badge-subtle" id="dteBadge">--</span>
+      </div>
+      <div class="canvas-wrap">
+        <canvas id="payoffCanvas"></canvas>
+        <div class="chart-tooltip" id="chartTooltip"></div>
+      </div>
+      <div class="legend-row">
+        <span class="legend-item"><span class="swatch" style="background:var(--ink);"></span>Expiry Net (After Fees)</span>
+        <span class="legend-item"><span class="swatch" style="background:var(--accent);"></span>Today Black-76 Net</span>
+        <span class="legend-item"><span class="swatch" style="background:var(--green);"></span>Profit Target F*</span>
+        <span class="legend-item"><span class="swatch" style="background:var(--red);"></span>Stop / Lock F*</span>
+        <span class="legend-item"><span class="swatch" style="background:var(--purple);"></span>Active Broker GTT</span>
+      </div>
+    </section>
+
+    <!-- Clean 2-Column Details -->
+    <section class="details-grid" id="detailsGrid">
+      <!-- Left: Position & Greeks -->
+      <div class="card">
+        <div class="card-head">
+          <h2>Position &amp; Black-76 Greeks</h2>
+          <span class="badge-subtle" id="qtyTag">--</span>
+        </div>
+
+        <table>
+          <thead>
+            <tr>
+              <th>Leg</th>
+              <th class="num">Entry → LTP</th>
+              <th class="num">IV</th>
+              <th class="num">Delta</th>
+              <th class="num">OI</th>
+            </tr>
+          </thead>
+          <tbody id="legsTableBody"></tbody>
+        </table>
+
+        <div class="kv-strip" id="summaryStrip"></div>
+
+        <div class="sub-divider">
+          <span>Net Portfolio Greeks</span>
+          <span class="mono" id="burnLabel">Hedge burn: --</span>
+        </div>
+
+        <table>
+          <tbody id="greeksSummaryBody"></tbody>
+        </table>
+      </div>
+
+      <!-- Right: Sequenced OCO GTT & Scenarios -->
+      <div class="card">
+        <div class="card-head">
+          <h2>Sequenced Two-Leg OCO GTT</h2>
+          <span class="badge-subtle" id="floorTag">--</span>
+        </div>
+
+        <table>
+          <thead>
+            <tr>
+              <th>Leg Order</th>
+              <th>Source</th>
+              <th class="num">Target (Trig → Lim)</th>
+              <th class="num">Stop (Trig → Lim)</th>
+            </tr>
+          </thead>
+          <tbody id="gttTableBody"></tbody>
+        </table>
+
+        <div class="sub-divider">
+          <span>Net Payoff Scenarios (After Charges)</span>
+          <span class="mono" id="hminInline">H_min: --</span>
+        </div>
+
+        <table>
+          <thead>
+            <tr>
+              <th>Fill Scenario</th>
+              <th class="num">Exit Spread</th>
+              <th class="num">Gross</th>
+              <th class="num">Net P&amp;L</th>
+            </tr>
+          </thead>
+          <tbody id="scenarioTableBody"></tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+
+  <script>
+    let latestState = null;
+    let chartGeom = null;
+
+    const fmtRs = (v) => {
+      if (v === null || v === undefined || Number.isNaN(Number(v))) return "--";
+      const n = Number(v);
+      const sign = n > 0 ? "+" : (n < 0 ? "-" : "");
+      return sign + "₹" + Math.abs(n).toLocaleString("en-IN", { minimumFractionDigits: 0, maximumFractionDigits: 0 });
+    };
+    const fmtRs2 = (v) => {
+      if (v === null || v === undefined || Number.isNaN(Number(v))) return "--";
+      const n = Number(v);
+      const sign = n > 0 ? "+" : (n < 0 ? "-" : "");
+      return sign + "₹" + Math.abs(n).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    };
+    const fmtNum = (v, d = 2) => (v === null || v === undefined || Number.isNaN(Number(v))) ? "--" : Number(v).toFixed(d);
+
+    function cssVar(name) {
+      return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+    }
+
+    document.getElementById("themeBtn").addEventListener("click", () => {
+      const root = document.documentElement;
+      const next = root.getAttribute("data-theme") === "light" ? "dark" : "light";
+      root.setAttribute("data-theme", next);
+      document.getElementById("themeBtn").textContent = next === "light" ? "Dark" : "Light";
+      if (latestState) drawPayoffChart(latestState);
+    });
+
+    document.getElementById("refreshBtn").addEventListener("click", async () => {
+      await fetch("/api/refresh", { method: "POST", body: "{}" });
+    });
+
+    document.getElementById("presetSelect").addEventListener("change", async (e) => {
+      await fetch("/api/preset", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ preset: e.target.value }),
+      });
+    });
+
+    function renderBoard(state) {
+      latestState = state;
+      const isDemo = String(state.mode || "").includes("demo");
+      const presetEl = document.getElementById("presetSelect");
+      presetEl.style.display = isDemo ? "inline-block" : "none";
+      if (isDemo && state.preset) presetEl.value = state.preset;
+
+      document.getElementById("connLabel").textContent = isDemo ? "Demo" : "Live";
+      document.getElementById("timestampLabel").textContent = (state.timestamp_ist || "").replace("T", " ").slice(0, 19);
+      document.getElementById("aiNoteText").textContent = state.ai_note || "";
+
+      if (state.status !== "ACTIVE_POSITION" || !state.engine) {
+        document.getElementById("chartCard").style.display = "none";
+        document.getElementById("detailsGrid").style.display = "none";
+        const box = document.getElementById("emptyStateBox");
+        box.style.display = "block";
+        if (state.status === "AUTH_REQUIRED" && state.auth_url) {
+          box.innerHTML = `<div style="font-weight:600;font-size:15px;">Zerodha Session Expired</div>
+            <div style="margin-top:6px;color:var(--muted);">Sign in to Kite MCP, then click Sync.</div>
+            <a href="${state.auth_url}" target="_blank" rel="noopener noreferrer">Authorize Zerodha Kite</a>`;
+        } else {
+          box.innerHTML = `<div style="font-weight:600;font-size:15px;">${state.status || "No Open Spread"}</div>
+            <div style="margin-top:6px;color:var(--muted);">${state.ai_note || "Waiting for live spread..."}</div>`;
+        }
+        document.getElementById("verdictStamp").textContent = state.status || "Idle";
+        return;
+      }
+
+      document.getElementById("emptyStateBox").style.display = "none";
+      document.getElementById("chartCard").style.display = "block";
+      document.getElementById("detailsGrid").style.display = "grid";
+
+      const eng = state.engine;
+      const sum = eng.summary;
+      const g = eng.greeks;
+      const plan = eng.sequenced_gtt_plan || {};
+      const sMeta = state.short_leg_meta;
+      const lMeta = state.long_leg_meta;
+      const strat = eng.strategy || {};
+
+      document.getElementById("spreadBadge").textContent =
+        `${(strat.strategy_code || "SPREAD").replace("_", " ")} • ${sMeta.strike}/${lMeta.strike} ${state.opt_type}`;
+      document.getElementById("dteBadge").textContent =
+        `${state.expiry} • ${fmtNum(state.t_days, 1)} DTE • VIX ${fmtNum(state.vix, 2)}`;
+
+      // 4 KPI Cards
+      const pnlEl = document.getElementById("kpiNetPnl");
+      pnlEl.textContent = fmtRs(sum.net_pnl_ltp_rs);
+      pnlEl.className = "kpi-val " + (sum.net_pnl_ltp_rs >= 0 ? "pos" : "neg");
+      document.getElementById("kpiTouchPnl").textContent =
+        `Touch ${fmtRs(sum.net_pnl_executable_rs)} • Charges ₹${fmtNum(sum.charges_rs, 0)}`;
+
+      document.getElementById("kpiSpot").textContent = Number(state.spot).toLocaleString("en-IN", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+      document.getElementById("kpiForward").textContent =
+        `Forward ${Number(state.forward).toLocaleString("en-IN", { minimumFractionDigits: 1, maximumFractionDigits: 1 })}`;
+
+      document.getElementById("kpiCushion").textContent = `${fmtNum(state.cushion_pts, 0)} pts`;
+      document.getElementById("kpiPop").textContent =
+        `PoP ${fmtNum(sum.pop_terminal_pct, 1)}% • BE ${Number(sum.breakeven_expiry_net).toLocaleString("en-IN", { maximumFractionDigits: 0 })}`;
+
+      const stamp = document.getElementById("verdictStamp");
+      const cleanVerdict = eng.verdict
+        .replace("HOLD_WITH_TIGHT_OCO_OR_BOOK_PROFIT", "Hold • Waiting Lock")
+        .replace("HOLD_WITH_NO_LOSS_OCO", "Hold • Zero-Loss Ready")
+        .replace("HOLD_WITH_LOSS_MINIMIZATION_OCO", "Hold • Loss-Min Cap")
+        .replace("CLOSE_ALL_IMMEDIATELY", "Close All Now");
+      stamp.textContent = cleanVerdict;
+      stamp.className = "verdict-pill" + (eng.verdict.includes("CLOSE_ALL") ? " danger" : (eng.oco_regime === "NO_LOSS_PROFIT_LOCK_OCO" ? "" : " warn"));
+      document.getElementById("kpiTheta").textContent = `Net Theta ${fmtRs(g.net_theta_rs_day)}/day`;
+
+      // Left Card: Position & Greeks
+      const gs = g.short_leg;
+      const gl = g.long_leg;
+      document.getElementById("qtyTag").textContent = `${sum.quantity} qty (${Math.round(sum.quantity / 65)} lots)`;
+      document.getElementById("legsTableBody").innerHTML = `
+        <tr>
+          <td><span class="neg">SHORT</span> ${sMeta.strike} ${state.opt_type}</td>
+          <td class="num">${fmtNum(sMeta.entry)} → <strong>${fmtNum(sMeta.ltp)}</strong></td>
+          <td class="num">${fmtNum(gs.iv_pct, 1)}%</td>
+          <td class="num">${fmtNum(gs.delta, 3)}</td>
+          <td class="num">${sMeta.oi_lakhs ? fmtNum(sMeta.oi_lakhs, 1) + "L" : "--"}</td>
+        </tr>
+        <tr>
+          <td><span class="pos">LONG</span> ${lMeta.strike} ${state.opt_type}</td>
+          <td class="num">${fmtNum(lMeta.entry)} → <strong>${fmtNum(lMeta.ltp)}</strong></td>
+          <td class="num">${fmtNum(gl.iv_pct, 1)}%</td>
+          <td class="num">${fmtNum(gl.delta, 3)}</td>
+          <td class="num">${lMeta.oi_lakhs ? fmtNum(lMeta.oi_lakhs, 1) + "L" : "--"}</td>
+        </tr>
+      `;
+
+      const cb = sum.charges_breakdown || {};
+      const feeTooltip = `Brokerage ₹${fmtNum(cb.brokerage_rs, 0)} + STT ₹${fmtNum(cb.stt_rs)} + NSE ₹${fmtNum(cb.exchange_txn_rs)} + GST ₹${fmtNum(cb.gst_rs)}`;
+      const entryPts = sum.entry_credit_pts ?? sum.entry_debit_pts;
+      document.getElementById("summaryStrip").innerHTML = `
+        <div><span class="k">Spread (Entry → Live)</span><span class="v">${fmtNum(entryPts)} → ${fmtNum(sum.live_spread_ltp_pts)} pts</span></div>
+        <div><span class="k">Max Profit / Max Loss</span><span class="v"><span class="pos">${fmtRs(sum.max_profit_net_rs)}</span> / <span class="neg">${fmtRs(-sum.max_loss_net_rs)}</span></span></div>
+        <div title="${feeTooltip}"><span class="k">Round-Trip Fees</span><span class="v">₹${fmtNum(sum.charges_rs)} (4 ord)</span></div>
+      `;
+
+      document.getElementById("burnLabel").textContent = `Hedge Theta Burn ${fmtNum(g.hedge_theta_burn_pct, 0)}%`;
+      document.getElementById("greeksSummaryBody").innerHTML = `
+        <tr>
+          <td>Net Position Delta</td>
+          <td class="num">${fmtNum(g.net_delta_lot_qty, 1)} (${fmtNum(g.net_delta_per_pt, 4)}/pt)</td>
+        </tr>
+        <tr>
+          <td>Net Vega (per 1% IV) &amp; Gamma</td>
+          <td class="num">${fmtRs(g.net_vega_rs_1pct)} • Γ ${fmtNum(g.net_gamma, 5)}</td>
+        </tr>
+        <tr>
+          <td>Theta-Gamma Breakeven / 1σ Horizon</td>
+          <td class="num">±${fmtNum(g.theta_gamma_breakeven_move_pts, 0)} pts / ±${fmtNum(state.sigma_1_pts, 0)} pts</td>
+        </tr>
+      `;
+
+      // Right Card: GTT & Scenarios
+      const sb = plan.short_leg_buy_gtt || {};
+      const ls = plan.long_leg_sell_gtt || {};
+      const scen = plan.scenario_payoffs_rs || {};
+
+      document.getElementById("floorTag").textContent =
+        plan.zero_loss_floor_feasible ? "Zero-Loss Floor Feasible" : "Standard Wide OCO";
+      document.getElementById("hminInline").textContent =
+        `Buy Short 1st • Long H_min ₹${fmtNum(ls.h_min_after_short_stop_fill)}`;
+
+      let gttRows = `
+        <tr>
+          <td>1. BUY ${sb.strike} ${state.opt_type}</td>
+          <td style="color:var(--muted);">Model F*</td>
+          <td class="num pos">${fmtNum(sb.lower_target_trigger)} → ${fmtNum(sb.lower_target_limit)}</td>
+          <td class="num warn-txt">${fmtNum(sb.upper_stop_trigger)} → ${fmtNum(sb.upper_stop_limit)}</td>
+        </tr>
+        <tr>
+          <td>2. SELL ${ls.strike} ${state.opt_type}</td>
+          <td style="color:var(--muted);">Model F*</td>
+          <td class="num pos">${fmtNum(ls.lower_target_trigger)} → ${fmtNum(ls.lower_target_limit)}</td>
+          <td class="num warn-txt">${fmtNum(ls.upper_stop_trigger)} → ${fmtNum(ls.upper_stop_limit)}</td>
+        </tr>
+      `;
+      (state.broker_gtts || []).forEach((bg) => {
+        gttRows += `
+          <tr>
+            <td>${bg.side} ${bg.strike || ""} ${state.opt_type}</td>
+            <td style="color:var(--purple);font-weight:500;">Active GTT</td>
+            <td class="num">${fmtNum(bg.lower_trigger)} → ${fmtNum(bg.lower_limit)}</td>
+            <td class="num">${fmtNum(bg.upper_trigger)} → ${fmtNum(bg.upper_limit)}</td>
+          </tr>
+        `;
+      });
+      document.getElementById("gttTableBody").innerHTML = gttRows;
+
+      const sRows = [
+        ["Target • Normal Fill", scen.lower_target_normal_fill],
+        ["Target • Worst Limit", scen.lower_target_worst_limit_fill],
+        ["Stop • Normal Fill", scen.upper_stop_normal_fill],
+        ["Stop • Worst Limit", scen.upper_stop_worst_limit_fill],
+      ];
+      document.getElementById("scenarioTableBody").innerHTML = sRows.map(([label, row]) => {
+        if (!row) return "";
+        const cls = row.net_pnl_rs >= 0 ? "pos" : "neg";
+        return `<tr>
+          <td>${label}</td>
+          <td class="num">${fmtNum(row.exit_spread_pts)}</td>
+          <td class="num">${fmtRs(row.gross_pnl_rs)}</td>
+          <td class="num ${cls}">${fmtRs(row.net_pnl_rs)}</td>
+        </tr>`;
+      }).join("");
+
+      drawPayoffChart(state);
+    }
+
+    // Minimal Architectural Sketch Chart (Subtle Rough.js strokes, clean typography)
+    function drawPayoffChart(state) {
+      const canvas = document.getElementById("payoffCanvas");
+      if (!canvas || !state.curve || !state.curve.points) return;
+
+      const dpr = window.devicePixelRatio || 1;
+      const rect = canvas.parentElement.getBoundingClientRect();
+      canvas.width = Math.floor(rect.width * dpr);
+      canvas.height = Math.floor(rect.height * dpr);
+      const ctx = canvas.getContext("2d");
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, rect.width, rect.height);
+
+      const W = rect.width;
+      const H = rect.height;
+      const pad = { l: 64, r: 20, t: 22, b: 32 };
+      const plotW = W - pad.l - pad.r;
+      const plotH = H - pad.t - pad.b;
+
+      const pts = state.curve.points;
+      const xMin = state.curve.x_min;
+      const xMax = state.curve.x_max;
+
+      let yMin = -4000;
+      let yMax = 4000;
+      pts.forEach((p) => {
+        yMin = Math.min(yMin, p.expiry_net_rs, p.today_net_rs);
+        yMax = Math.max(yMax, p.expiry_net_rs, p.today_net_rs);
+      });
+      const yPad = (yMax - yMin) * 0.12;
+      yMin -= yPad;
+      yMax += yPad;
+
+      const xPx = (f) => pad.l + ((f - xMin) / (xMax - xMin)) * plotW;
+      const yPx = (rs) => pad.t + ((yMax - rs) / (yMax - yMin)) * plotH;
+      const yZero = yPx(0);
+
+      chartGeom = { pad, W, H, xMin, xMax, yMin, yMax, pts, xPx, yPx };
+
+      const rc = window.rough ? window.rough.canvas(canvas) : null;
+      const ink = cssVar("--ink");
+      const muted = cssVar("--muted");
+      const border = cssVar("--border");
+      const green = cssVar("--green");
+      const red = cssVar("--red");
+      const accent = cssVar("--accent");
+      const purple = cssVar("--purple");
+
+      const plan = (state.engine && state.engine.sequenced_gtt_plan) || {};
+      const sb = plan.short_leg_buy_gtt || {};
+      const isCall = state.opt_type === "CE";
+
+      // Soft calm zone washes (clean translucent fill instead of busy cross-hatching)
+      if (sb.lower_f_star && sb.lower_f_star >= xMin && sb.lower_f_star <= xMax) {
+        const zx = isCall ? pad.l : xPx(sb.lower_f_star);
+        const zw = isCall ? Math.max(0, xPx(sb.lower_f_star) - pad.l) : Math.max(0, W - pad.r - xPx(sb.lower_f_star));
+        ctx.fillStyle = cssVar("--green-bg");
+        ctx.fillRect(zx, pad.t, zw, plotH);
+      }
+      if (sb.upper_f_star && sb.upper_f_star >= xMin && sb.upper_f_star <= xMax) {
+        const sx = isCall ? xPx(sb.upper_f_star) : pad.l;
+        const sw = isCall ? Math.max(0, W - pad.r - xPx(sb.upper_f_star)) : Math.max(0, xPx(sb.upper_f_star) - pad.l);
+        ctx.fillStyle = cssVar("--red-bg");
+        ctx.fillRect(sx, pad.t, sw, plotH);
+      }
+
+      // Subtle horizontal grid & ₹0 line
+      ctx.strokeStyle = border;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(pad.l, H - pad.b);
+      ctx.lineTo(W - pad.r, H - pad.b);
+      ctx.stroke();
+
+      ctx.save();
+      ctx.strokeStyle = muted;
+      ctx.globalAlpha = 0.45;
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      ctx.moveTo(pad.l, yZero);
+      ctx.lineTo(W - pad.r, yZero);
+      ctx.stroke();
+      ctx.restore();
+
+      // Axis labels (clean upright monospace)
+      ctx.fillStyle = muted;
+      ctx.font = "11px 'JetBrains Mono', monospace";
+      ctx.textAlign = "right";
+      [yMax * 0.75, 0, yMin * 0.45, yMin * 0.85].forEach((yv) => {
+        const py = yPx(yv);
+        if (py >= pad.t + 8 && py <= H - pad.b - 6) {
+          ctx.fillText(fmtRs(yv), pad.l - 8, py + 4);
+        }
+      });
+
+      ctx.textAlign = "center";
+      for (let i = 0; i <= 5; i++) {
+        const xv = xMin + (i / 5) * (xMax - xMin);
+        ctx.fillText(Math.round(xv).toLocaleString("en-IN"), xPx(xv), H - pad.b + 18);
+      }
+
+      // Clean vertical reference lines
+      const vLine = (fVal, color, label, rowIdx) => {
+        if (!fVal || fVal < xMin || fVal > xMax) return;
+        const px = xPx(fVal);
+        ctx.save();
+        ctx.strokeStyle = color;
+        ctx.globalAlpha = 0.65;
+        ctx.lineWidth = 1.2;
+        ctx.setLineDash([4, 4]);
+        ctx.beginPath();
+        ctx.moveTo(px, pad.t);
+        ctx.lineTo(px, H - pad.b);
+        ctx.stroke();
+        ctx.globalAlpha = 1;
+        ctx.setLineDash([]);
+        ctx.fillStyle = color;
+        ctx.font = "500 11px 'Inter', sans-serif";
+        const rightAlign = px > W - 125;
+        ctx.textAlign = rightAlign ? "right" : "left";
+        ctx.fillText(label, px + (rightAlign ? -6 : 6), pad.t + 12 + rowIdx * 15);
+        ctx.restore();
+      };
+
+      vLine(sb.lower_f_star, green, `Target ${Math.round(sb.lower_f_star || 0)}`, 0);
+      vLine(sb.upper_f_star, red, `Stop ${Math.round(sb.upper_f_star || 0)}`, 1);
+      const shortBrokerGtt = (state.broker_gtts || []).find((x) => x.leg_role === "SHORT");
+      if (shortBrokerGtt && shortBrokerGtt.upper_f_star) {
+        vLine(shortBrokerGtt.upper_f_star, purple, `Active GTT ${Math.round(shortBrokerGtt.upper_f_star)}`, 2);
+      }
+
+      // Subtle architectural sketch curves (low roughness = 0.45 for calm elegance)
+      const expPairs = pts.map((p) => [xPx(p.f), yPx(p.expiry_net_rs)]);
+      const todayPairs = pts.map((p) => [xPx(p.f), yPx(p.today_net_rs)]);
+
+      if (rc) {
+        rc.linearPath(expPairs, { stroke: ink, strokeWidth: 2.0, roughness: 0.42, bowing: 0.35, seed: 21 });
+        rc.linearPath(todayPairs, { stroke: accent, strokeWidth: 2.0, roughness: 0.38, bowing: 0.3, seed: 29 });
+      } else {
+        ctx.strokeStyle = ink;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        expPairs.forEach(([x, y], idx) => (idx ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+        ctx.stroke();
+      }
+
+      // Live Forward Dot
+      const curX = xPx(state.forward);
+      const curY = yPx(state.engine.summary.net_pnl_ltp_rs);
+      ctx.beginPath();
+      ctx.arc(curX, curY, 5.5, 0, Math.PI * 2);
+      ctx.fillStyle = state.engine.summary.net_pnl_ltp_rs >= 0 ? green : red;
+      ctx.fill();
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = cssVar("--surface");
+      ctx.stroke();
+
+      ctx.fillStyle = ink;
+      ctx.font = "600 11.5px 'Inter', sans-serif";
+      const alignRight = curX > W * 0.72;
+      ctx.textAlign = alignRight ? "right" : "left";
+      ctx.fillText(
+        `Now ${Math.round(state.forward).toLocaleString("en-IN")} (${fmtRs(state.engine.summary.net_pnl_ltp_rs)})`,
+        curX + (alignRight ? -10 : 10),
+        Math.max(pad.t + 14, curY - 10)
+      );
+    }
+
+    // Hover Crosshair Tooltip
+    const canvasEl = document.getElementById("payoffCanvas");
+    const tipEl = document.getElementById("chartTooltip");
+    canvasEl.addEventListener("mousemove", (ev) => {
+      if (!chartGeom || !latestState) return;
+      const r = canvasEl.getBoundingClientRect();
+      const mx = ev.clientX - r.left;
+      const my = ev.clientY - r.top;
+      const { pad, W, H, pts, xPx } = chartGeom;
+      if (mx < pad.l || mx > W - pad.r || my < pad.t || my > H - pad.b) {
+        tipEl.style.display = "none";
+        return;
+      }
+      let best = pts[0];
+      let bestDist = Infinity;
+      pts.forEach((p) => {
+        const d = Math.abs(xPx(p.f) - mx);
+        if (d < bestDist) { bestDist = d; best = p; }
+      });
+      tipEl.style.display = "block";
+      tipEl.style.left = Math.min(W - 215, mx + 14) + "px";
+      tipEl.style.top = Math.max(10, my - 58) + "px";
+      tipEl.innerHTML = `
+        <div class="mono" style="font-weight:600;margin-bottom:3px;">NIFTY F: ${best.f.toLocaleString("en-IN")}</div>
+        <div>Today Net: <span class="mono ${best.today_net_rs >= 0 ? 'pos' : 'neg'}">${fmtRs2(best.today_net_rs)}</span></div>
+        <div>Expiry Net: <span class="mono ${best.expiry_net_rs >= 0 ? 'pos' : 'neg'}">${fmtRs2(best.expiry_net_rs)}</span></div>
+        <div style="color:var(--muted);margin-top:2px;">Spread: <span class="mono">${fmtNum(best.spread_today_pts)} pts</span></div>
+      `;
+    });
+    canvasEl.addEventListener("mouseleave", () => { tipEl.style.display = "none"; });
+    window.addEventListener("resize", () => { if (latestState) drawPayoffChart(latestState); });
+
+    setInterval(() => {
+      const el = document.getElementById("syncCountdown");
+      if (!latestState || !latestState.next_sync_epoch) { el.textContent = ""; return; }
+      const rem = Math.max(0, Math.round(latestState.next_sync_epoch - Date.now() / 1000));
+      el.textContent = `${rem}s`;
+    }, 1000);
+
+    fetch("/api/state").then((r) => r.json()).then(renderBoard).catch(() => {});
+    const es = new EventSource("/events");
+    es.addEventListener("board", (ev) => {
+      document.getElementById("sseDot").classList.remove("offline");
+      try { renderBoard(JSON.parse(ev.data)); } catch (_) {}
+    });
+    es.onerror = () => {
+      document.getElementById("sseDot").classList.add("offline");
+    };
+  </script>
+</body>
+</html>
