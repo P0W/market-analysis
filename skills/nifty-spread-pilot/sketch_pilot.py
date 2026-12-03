@@ -27,6 +27,7 @@ import asyncio
 import copy
 import datetime as dt
 import json
+import logging
 import math
 import os
 import queue
@@ -231,8 +232,8 @@ def build_board_state(raw_snapshot: Dict[str, Any]) -> Dict[str, Any]:
     """
     snap = redact_sensitive(copy.deepcopy(raw_snapshot))
     status = str(snap.get("status", "ACTIVE_POSITION")).upper()
-    spot = float(snap.get("spot") or 0.0)
-    vix = float(snap.get("vix") or 0.0)
+    spot = float(snap.get("spot") or snap.get("nifty_spot") or 0.0)
+    vix = float(snap.get("vix") or snap.get("india_vix") or 0.0)
     t_days = float(snap.get("t_days") or 6.0)
     expiry_label = str(snap.get("expiry") or "NEAREST WEEKLY")
 
@@ -837,7 +838,95 @@ PUBLISH_TOOL_SCHEMA: Dict[str, Any] = {
 }
 
 
-async def _copilot_sdk_loop_async(hub: BoardHub, interval_seconds: int, model: Optional[str], stop_event: threading.Event) -> None:
+NSE_LIVE_POLL_START = dt.time(9, 0)
+NSE_LIVE_POLL_END = dt.time(15, 35)
+
+
+def silence_copilot_sdk_loggers() -> None:
+    """Suppresses noisy internal `copilot._jsonrpc` / `copilot.client` stderr tracebacks on handled RPC errors."""
+    for logger_name in ("copilot", "copilot._jsonrpc", "copilot.client"):
+        lg = logging.getLogger(logger_name)
+        lg.setLevel(logging.CRITICAL)
+        lg.propagate = False
+
+
+def compute_nse_market_window(now_ist: Optional[dt.datetime] = None) -> Dict[str, Any]:
+    """
+    Computes whether NSE F&O live polling is active (Mon-Fri 09:00-15:35 IST)
+    and exact seconds until the next 09:00 IST session open.
+    """
+    cur = now_ist.astimezone(IST) if now_ist is not None else dt.datetime.now(IST)
+    t_cur = cur.time()
+    is_weekday = cur.weekday() < 5
+    if is_weekday and NSE_LIVE_POLL_START <= t_cur <= NSE_LIVE_POLL_END:
+        return {
+            "is_open": True,
+            "seconds_until_open": 0,
+            "next_open_ist": cur.strftime("%Y-%m-%d %H:%M IST"),
+        }
+
+    # Find the next weekday 09:00:00 IST
+    candidate_date = cur.date()
+    if not is_weekday or t_cur > NSE_LIVE_POLL_END:
+        candidate_date = candidate_date + dt.timedelta(days=1)
+    while candidate_date.weekday() >= 5:
+        candidate_date = candidate_date + dt.timedelta(days=1)
+
+    next_open_dt = dt.datetime.combine(candidate_date, NSE_LIVE_POLL_START, tzinfo=IST)
+    secs = max(1, int(math.ceil((next_open_dt - cur).total_seconds())))
+    return {
+        "is_open": False,
+        "seconds_until_open": secs,
+        "next_open_ist": next_open_dt.strftime("%a %d-%b %H:%M IST"),
+    }
+
+
+def classify_copilot_sdk_error(exc: BaseException) -> Dict[str, Any]:
+    """
+    Classifies Copilot-SDK exceptions so expired GitHub/Microsoft Entra SSO tokens
+    or broken JSON-RPC sessions cleanly tear down and recreate `CopilotClient` on the next sync.
+    """
+    msg = " ".join(str(exc).splitlines()).strip()
+    low = msg.lower()
+    is_auth = any(
+        needle in low
+        for needle in (
+            "credential authority",
+            "microsoft entra",
+            "sign in to",
+            "not authenticated",
+            "unauthenticated",
+            "unauthorized",
+            "bad credentials",
+            "auth required",
+        )
+    )
+    if is_auth:
+        return {
+            "is_entra_or_github_auth": True,
+            "reset_client": True,
+            "user_message": (
+                f"GitHub / Microsoft Entra SSO expired ({now_ist_iso()}). "
+                "Re-authenticate in Copilot CLI (or `gh auth refresh -h github.com`), then click Sync Now."
+            ),
+        }
+
+    is_timeout = isinstance(exc, (TimeoutError, asyncio.TimeoutError)) or "timed out" in low
+    return {
+        "is_entra_or_github_auth": False,
+        "reset_client": not is_timeout,
+        "user_message": f"Copilot-SDK sync warning ({now_ist_iso()}): {msg[:220]}",
+    }
+
+
+async def _copilot_sdk_loop_async(
+    hub: BoardHub,
+    interval_seconds: int,
+    model: Optional[str],
+    stop_event: threading.Event,
+    always_poll: bool = False,
+) -> None:
+    silence_copilot_sdk_loggers()
     try:
         from copilot import CopilotClient, PermissionHandler, SessionHooks, Tool
     except ImportError as exc:
@@ -877,7 +966,14 @@ async def _copilot_sdk_loop_async(hub: BoardHub, interval_seconds: int, model: O
             raw_args = raw_args["arguments"]
         data = json.loads(raw_args) if isinstance(raw_args, str) else dict(raw_args or {})
         data["mode"] = "copilot-sdk-live"
-        data["next_sync_epoch"] = int(time.time() + interval_seconds)
+        win_now = compute_nse_market_window()
+        next_wait = interval_seconds if (always_poll or win_now["is_open"]) else win_now["seconds_until_open"]
+        data["next_sync_epoch"] = int(time.time() + next_wait)
+        if not always_poll and not win_now["is_open"]:
+            base_note = str(data.get("ai_note") or "").strip()
+            pause_suffix = f"[Market closed -> auto-sync paused until {win_now['next_open_ist']}; click Sync Now anytime]"
+            if pause_suffix not in base_note:
+                data["ai_note"] = f"{base_note} {pause_suffix}".strip()
         board = hub.publish(data)
         return json.dumps(
             {
@@ -915,8 +1011,26 @@ async def _copilot_sdk_loop_async(hub: BoardHub, interval_seconds: int, model: O
     if not os.environ.get("SKETCH_PILOT_CLI_PATH"):
         os.environ.pop("COPILOT_CLI_PATH", None)
 
-    client = CopilotClient(working_directory=str(SKILL_DIR), use_logged_in_user=True)
-    try:
+    client: Any = None
+    session: Any = None
+
+    async def _stop_client() -> None:
+        nonlocal client, session
+        old_client = client
+        client = None
+        session = None
+        if old_client is not None:
+            try:
+                await old_client.stop()
+            except Exception:
+                pass
+
+    async def _ensure_session() -> Any:
+        nonlocal client, session
+        if client is not None and session is not None:
+            return session
+        await _stop_client()
+        client = CopilotClient(working_directory=str(SKILL_DIR), use_logged_in_user=True)
         await client.start()
         session = await client.create_session(
             model=model,
@@ -928,8 +1042,41 @@ async def _copilot_sdk_loop_async(hub: BoardHub, interval_seconds: int, model: O
             hooks=SessionHooks(on_pre_tool_use=read_only_guard),
             tools=[publish_tool],
         )
+        return session
 
+    loop = asyncio.get_running_loop()
+    first_sync = True
+    manual_sync_requested = False
+    paused_banner_published = False
+
+    try:
         while not stop_event.is_set():
+            win = compute_nse_market_window()
+            if not always_poll and not win["is_open"] and not first_sync and not manual_sync_requested:
+                # Tear down idle CopilotClient overnight so tokens never sit stale in memory
+                if client is not None:
+                    await _stop_client()
+                if not paused_banner_published:
+                    cur = hub.get_state()
+                    cur["next_sync_epoch"] = int(time.time() + win["seconds_until_open"])
+                    base_note = str(cur.get("ai_note") or "").split(" [Market closed ->")[0].strip()
+                    cur["ai_note"] = (
+                        f"{base_note} [Market closed -> auto-sync paused until {win['next_open_ist']}; click Sync Now anytime]".strip()
+                    )
+                    hub.publish(cur, already_built=True)
+                    paused_banner_published = True
+
+                # Sleep in <=30s wall-clock slices so Windows laptop sleep/hibernate never overshoots 09:00 IST
+                slice_secs = min(30.0, float(win["seconds_until_open"]))
+                fired = await loop.run_in_executor(None, hub.wait_for_refresh, slice_secs)
+                if fired and not stop_event.is_set():
+                    manual_sync_requested = True
+                continue
+
+            first_sync = False
+            manual_sync_requested = False
+            paused_banner_published = False
+
             ledger_hint = ""
             try:
                 import spread_ledger  # noqa: WPS433
@@ -955,33 +1102,51 @@ async def _copilot_sdk_loop_async(hub: BoardHub, interval_seconds: int, model: O
                 + ledger_hint
             )
             try:
-                await session.send_and_wait(prompt, timeout=120.0)
+                active_session = await _ensure_session()
+                await active_session.send_and_wait(prompt, timeout=120.0)
             except Exception as exc:
+                err_info = classify_copilot_sdk_error(exc)
+                if err_info["reset_client"]:
+                    await _stop_client()
                 cur = hub.get_state()
-                cur["ai_note"] = f"Copilot-SDK sync warning ({now_ist_iso()}): {exc}"
-                cur["next_sync_epoch"] = int(time.time() + interval_seconds)
+                if err_info["is_entra_or_github_auth"] and cur.get("status") != "ACTIVE_POSITION":
+                    cur["status"] = "AUTH_REQUIRED"
+                cur["ai_note"] = err_info["user_message"]
+                win_after_err = compute_nse_market_window()
+                wait_after_err = interval_seconds if (always_poll or win_after_err["is_open"]) else win_after_err["seconds_until_open"]
+                cur["next_sync_epoch"] = int(time.time() + wait_after_err)
                 hub.publish(cur, already_built=True)
 
-            # Sleep until next interval OR immediate manual UI refresh button click
-            loop = asyncio.get_running_loop()
-            await loop.run_in_executor(None, hub.wait_for_refresh, float(interval_seconds))
-    except Exception as exc:
-        hub.publish(
-            {
-                "status": "FLAT_NO_POSITION",
-                "mode": "live-error",
-                "ai_note": f"Copilot-SDK startup error ({now_ist_iso()}): {exc}",
-            }
-        )
+            if stop_event.is_set():
+                break
+
+            # If outside market hours (and --always-poll is off), loop back immediately to enter clean off-hours pause
+            if not always_poll and not compute_nse_market_window()["is_open"]:
+                continue
+
+            # Wait up to interval_seconds in <=30s wall-clock slices OR wake immediately on UI "Sync Now"
+            deadline = time.time() + float(interval_seconds)
+            while not stop_event.is_set():
+                remaining = deadline - time.time()
+                if remaining <= 0:
+                    break
+                fired = await loop.run_in_executor(None, hub.wait_for_refresh, min(30.0, remaining))
+                if fired:
+                    if not stop_event.is_set():
+                        manual_sync_requested = True
+                    break
     finally:
-        try:
-            await client.stop()
-        except Exception:
-            pass
+        await _stop_client()
 
 
-def run_live_copilot_thread(hub: BoardHub, interval_seconds: int, model: Optional[str], stop_event: threading.Event) -> None:
-    asyncio.run(_copilot_sdk_loop_async(hub, interval_seconds, model, stop_event))
+def run_live_copilot_thread(
+    hub: BoardHub,
+    interval_seconds: int,
+    model: Optional[str],
+    stop_event: threading.Event,
+    always_poll: bool = False,
+) -> None:
+    asyncio.run(_copilot_sdk_loop_async(hub, interval_seconds, model, stop_event, always_poll=always_poll))
 
 
 # ---------------------------------------------------------------------------
@@ -1106,6 +1271,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--interval", type=int, default=300, help="Copilot-SDK poll interval in seconds for --live (default: 300)")
     parser.add_argument("--tick", type=float, default=2.5, help="Demo tick interval in seconds for --demo (default: 2.5)")
     parser.add_argument("--model", default=None, help="Optional Copilot model override for --live")
+    parser.add_argument(
+        "--always-poll",
+        action="store_true",
+        help="Keep polling every --interval seconds even outside NSE market hours (09:00-15:35 IST Mon-Fri)",
+    )
     parser.add_argument("--open-browser", action="store_true", help="Open dashboard in default browser on startup")
     args = parser.parse_args(argv)
 
@@ -1127,7 +1297,9 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     worker = threading.Thread(
         target=run_demo_loop if is_demo else run_live_copilot_thread,
-        args=(hub, args.tick, stop_event) if is_demo else (hub, args.interval, args.model, stop_event),
+        args=(hub, args.tick, stop_event)
+        if is_demo
+        else (hub, args.interval, args.model, stop_event, args.always_poll),
         daemon=True,
     )
     worker.start()
