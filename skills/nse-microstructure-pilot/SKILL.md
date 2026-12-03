@@ -49,7 +49,7 @@ When the user asks *"what is the cleanest stock to bet on right now? / give me t
 
 1. Run the end-to-end `best_bet` pipeline (scans 110+ split-adjusted sessions + all 9 NSE feeds in parallel, vets top 15 finalists against `/api/event-calendar` + `/api/corporate-announcements` `voiceSummary`, auto-extracts UDiFF option walls + `CM_52_wk_High_low`, builds Two-Tranche CNC plans, and enforces `min_net_rr`):
    ```powershell
-   '{"mode":"best_bet","params":{"capital_inr":150000,"min_net_rr":2.2}}' | python "C:\Users\prashants\projects\market-analysis\skills\nse-microstructure-pilot\nse_archive_scanner.py"
+   '{"mode":"best_bet","params":{"capital_inr":150000,"min_net_rr":2.2}}' | python "$HOME/.copilot/skills/nse-microstructure-pilot/nse_archive_scanner.py"
    ```
 2. If `verdict == "CLEAN_BET_FOUND"` and Kite MCP is connected during market hours, run a single `kite-market(mode="quote")` check on `winner_symbol` (and its nearest `FUT`/`CE` wall) to verify live spot vs `tranche_1_pullback_limit_buy`.
 3. Present:
@@ -64,7 +64,7 @@ When the user asks *"what is the cleanest stock to bet on right now? / give me t
 When the user wants a broader watchlist across all three institutional regimes (`clean_cash_longs`, `mtf_ban_trap_shorts`, `margin_shock_shorts`):
 
 ```powershell
-'{"mode":"scan","params":{"sessions":65,"top_n":8}}' | python "C:\Users\prashants\projects\market-analysis\skills\nse-microstructure-pilot\nse_archive_scanner.py"
+'{"mode":"scan","params":{"sessions":65,"top_n":8}}' | python "$HOME/.copilot/skills/nse-microstructure-pilot/nse_archive_scanner.py"
 ```
 - Note `execution_route` on short alerts (`FNO_PUT_OR_FUT_SHORT_ELIGIBLE` vs `FNO_BLOCKED_IN_BAN_INTRADAY_MIS_ONLY` vs `CASH_ONLY_MIS_INTRADAY_OR_AVOID_LONG` — cash equities cannot be shorted overnight on CNC).
 
@@ -76,7 +76,7 @@ When the user asks *"what is the plan of action on `<SYMBOL>`? / analyze `<SYMBO
 
 1. Run `mode="stock"` (auto-populates adjusted 52W High/Low, UDiFF Call/Put walls, `STF` OI, `REG1_IND`, `C_VAR1`, `mrg_trading`, `bulk/block`, `event-calendar`, `voiceSummary` filings, and `cnc_trade_plan` in one shot; optionally pass `live_spot` from `kite-market`):
    ```powershell
-   '{"mode":"stock","params":{"symbol":"ANGELONE","sessions":110,"capital_inr":150000}}' | python "C:\Users\prashants\projects\market-analysis\skills\nse-microstructure-pilot\nse_archive_scanner.py"
+   '{"mode":"stock","params":{"symbol":"ANGELONE","sessions":110,"capital_inr":150000}}' | python "$HOME/.copilot/skills/nse-microstructure-pilot/nse_archive_scanner.py"
    ```
 2. Deliver the **3-Layer Verdict** (Microstructure + Primary Filings -> Technicals + Option-Wall Pinning -> Two-Tranche CNC Levels & 4-Row Net Payoff Table).
 
@@ -85,7 +85,7 @@ When the user asks *"what is the plan of action on `<SYMBOL>`? / analyze `<SYMBO
 ## Workflow 3: Portfolio Hygiene, Margin-Shock & Tax-Loss Harvest Audit (`audit_holdings`)
 
 ```powershell
-'{"mode":"audit_holdings","params":{"holdings":[{"symbol":"EICHERMOT","pnl_inr":185000},{"symbol":"ATHERENERG","pnl_inr":12000},{"symbol":"GOLDBEES","pnl_inr":-31800}]}}' | python "C:\Users\prashants\projects\market-analysis\skills\nse-microstructure-pilot\nse_archive_scanner.py"
+'{"mode":"audit_holdings","params":{"holdings":[{"symbol":"EICHERMOT","pnl_inr":185000},{"symbol":"ATHERENERG","pnl_inr":12000},{"symbol":"GOLDBEES","pnl_inr":-31800}]}}' | python "$HOME/.copilot/skills/nse-microstructure-pilot/nse_archive_scanner.py"
 ```
 
 ---
@@ -94,11 +94,11 @@ When the user asks *"what is the plan of action on `<SYMBOL>`? / analyze `<SYMBO
 
 1. **Intraday Tape Gate (`pulse`)**:
    ```powershell
-   '{"mode":"pulse","params":{"symbol":"ANGELONE","is_fno_stock":true,"spot_ltp":346.75,"spot_vwap":347.99,"day_high":352.00,"day_low":345.20,"buy_qty":374000,"sell_qty":841000,"tranche_1_limit":343.50,"stop_trigger":336.40,"breakout_trigger_1515":360.60,"swing_target":384.00,"order_status":"OPEN","filled_qty":0,"pending_qty":215,"fut_oi":37300000,"prev_fut_oi":37542500,"ist_hhmm":"11:12"}}' | python "C:\Users\prashants\projects\market-analysis\skills\nse-microstructure-pilot\cnc_trade_planner.py"
+   '{"mode":"pulse","params":{"symbol":"ANGELONE","is_fno_stock":true,"spot_ltp":346.75,"spot_vwap":347.99,"day_high":352.00,"day_low":345.20,"buy_qty":374000,"sell_qty":841000,"tranche_1_limit":343.50,"stop_trigger":336.40,"breakout_trigger_1515":360.60,"swing_target":384.00,"order_status":"OPEN","filled_qty":0,"pending_qty":215,"fut_oi":37300000,"prev_fut_oi":37542500,"ist_hhmm":"11:12"}}' | python "$HOME/.copilot/skills/nse-microstructure-pilot/cnc_trade_planner.py"
    ```
 2. **Exact Net-Rupee Option Exit GTT Solver (`option_exit`)**:
    ```powershell
-   '{"mode":"option_exit","params":{"position_side":"SHORT","entry_price":2.45,"quantity":1725,"target_net_inr":3000,"current_ltp":0.75}}' | python "C:\Users\prashants\projects\market-analysis\skills\nse-microstructure-pilot\cnc_trade_planner.py"
+   '{"mode":"option_exit","params":{"position_side":"SHORT","entry_price":2.45,"quantity":1725,"target_net_inr":3000,"current_ltp":0.75}}' | python "$HOME/.copilot/skills/nse-microstructure-pilot/cnc_trade_planner.py"
    ```
 
 ---
